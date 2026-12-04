@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.check-dist/
+
+# Node
+node_modules/
+dist/
+.npm/
+
+# 运行时数据
+backend/zhixian.db
+backend/uploads/*
+!backend/uploads/.gitkeep
+*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
