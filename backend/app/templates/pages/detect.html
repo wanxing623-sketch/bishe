@@ -1,0 +1,279 @@
+{% extends "base.html" %}
+{% block title %}检测{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Detect</span>
+    <h1>拍照检测</h1>
+    <p>上传一张食材照片。当前为交互骨架，推理接口由固定假数据返回，模型接入后结果结构不变。</p>
+  </div>
+  <span class="badge badge-neutral">Mock 推理</span>
+</header>
+
+<div class="split">
+  <section>
+    <div class="card">
+      <div class="card-head">
+        <h3>1 · 选择照片</h3>
+        <span class="tiny muted">长边超过 1024px 会先压缩</span>
+      </div>
+
+      <div class="dropzone" id="dropzone">
+        <input type="file" id="file-input" accept="image/*" capture="environment" aria-label="选择或拍摄食材照片">
+        <svg class="ico" aria-hidden="true"><use href="#i-camera"></use></svg>
+        <h3>点击拍照，或拖入图片</h3>
+        <p>建议从正面或 45° 拍摄，避免强反光；肉类请让表面占画面 ⅔ 以上</p>
+      </div>
+
+      <div class="preview mt-24" id="preview" hidden>
+        <img id="preview-img" alt="待检测的食材照片">
+        <div class="row-between">
+          <div class="preview-meta" id="preview-meta"></div>
+          <div class="btn-row">
+            <button class="btn btn-sm btn-quiet" type="button" id="reselect">重新选择</button>
+            <button class="btn btn-sm btn-primary" type="button" id="start-detect">开始检测</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt-16">
+      <div class="card-head">
+        <h3>2 · 检测结果</h3>
+        <span class="tiny muted" id="result-state">等待上传</span>
+      </div>
+
+      <div id="result-empty" class="empty" style="padding:32px 20px">
+        <svg class="ico" aria-hidden="true"><use href="#i-scan"></use></svg>
+        <h3>暂无结果</h3>
+        <p>上传照片后，这里会显示食材名、部位、鲜度等级、置信度与储存建议。</p>
+      </div>
+
+      <div id="result-body" hidden>
+        <div class="row-between mb-16">
+          <div>
+            <div class="eyebrow">识别结果</div>
+            <h2 id="r-name" style="margin-top:4px">—</h2>
+            <div class="row mt-8">
+              <span class="badge badge-fresh" id="r-level">新鲜</span>
+              <span class="tiny muted" id="r-part"></span>
+            </div>
+          </div>
+          <div style="text-align:right">
+            <div class="metric-label">置信度</div>
+            <div class="metric-value" style="font-size:var(--fs-28)" id="r-conf">—</div>
+          </div>
+        </div>
+
+        <div class="fresh-scale mb-16" id="r-scale">
+          <div data-level="新鲜">新鲜</div>
+          <div data-level="半新鲜">半新鲜</div>
+          <div data-level="不新鲜">不新鲜</div>
+        </div>
+
+        <dl class="dl">
+          <div style="grid-column:1/-1">
+            <dt>储存建议</dt><dd id="r-storage">—</dd>
+          </div>
+          <div style="grid-column:1/-1">
+            <dt>风险提示</dt><dd id="r-risk">—</dd>
+          </div>
+          <div style="grid-column:1/-1">
+            <dt>烹饪建议</dt><dd id="r-cook">—</dd>
+          </div>
+        </dl>
+
+        <div class="form-actions">
+          <a class="btn btn-primary" href="/recipe" data-needs="cutting">怎么切</a>
+          <a class="btn btn-ghost" href="/recipe">能做什么</a>
+          <button class="btn btn-ghost" type="button" onclick="alert('M6 库存模块接入后写入数据库')">放入库存</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card card-flat">
+      <div class="card-head"><h3>拍摄提示</h3></div>
+      <dl class="dl" style="grid-template-columns:1fr">
+        <div>
+          <dt>光线</dt>
+          <dd class="small" style="font-weight:400;color:var(--ink-2)">
+            尽量用自然光或白色台灯直照。暖光会让猪肉偏红、鱼肉偏黄，影响鲜度判断。
+          </dd>
+        </div>
+        <div>
+          <dt>角度</dt>
+          <dd class="small" style="font-weight:400;color:var(--ink-2)">
+            正面与 45° 各拍一张更稳；有切口或血水的位置要拍进去。
+          </dd>
+        </div>
+        <div>
+          <dt>距离</dt>
+          <dd class="small" style="font-weight:400;color:var(--ink-2)">
+            让食材占画面 ⅔，背景越简单越好，避免手部与包装反光干扰。
+          </dd>
+        </div>
+      </dl>
+    </div>
+
+    <div class="card mt-16">
+      <div class="card-head"><h3>本阶段说明</h3></div>
+      <p class="small muted" style="line-height:1.8">
+        推理逻辑全部收敛在 <code class="num">backend/app/services/ml_service.py</code>。
+        现在它返回固定假数据，做成真实的 PyTorch 推理时只改这一个文件，
+        页面与接口结构不用动。
+      </p>
+      <p class="card-note">上传走 <code class="num">POST /api/upload</code>，检测走 <code class="num">POST /api/detect</code>。</p>
+    </div>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var MAX_EDGE = 1024;
+  var zone = document.getElementById('dropzone');
+  var input = document.getElementById('file-input');
+  var preview = document.getElementById('preview');
+  var previewImg = document.getElementById('preview-img');
+  var previewMeta = document.getElementById('preview-meta');
+  var resultState = document.getElementById('result-state');
+  var pendingFile = null;
+
+  function fmtBytes(n) {
+    return n > 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
+  }
+
+  // 前端压缩：保持长边 ≤ 1024，降低上传与推理耗时
+  function compress(file) {
+    return new Promise(function (resolve) {
+      if (!/^image\//.test(file.type)) return resolve(file);
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, MAX_EDGE / Math.max(img.width, img.height));
+        if (scale === 1) { URL.revokeObjectURL(url); return resolve(file); }
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(function (blob) {
+          URL.revokeObjectURL(url);
+          resolve(blob ? new File([blob], 'capture.jpg', { type: 'image/jpeg' }) : file);
+        }, 'image/jpeg', 0.86);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(file); };
+      img.src = url;
+    });
+  }
+
+  function show(file) {
+    pendingFile = file;
+    previewImg.src = URL.createObjectURL(file);
+    preview.hidden = false;
+    previewMeta.textContent = file.name + ' · ' + fmtBytes(file.size) +
+      ' · ' + (file.width ? file.width + '×' + file.height : '已压缩');
+    zone.hidden = true;
+    resultState.textContent = '已选择照片';
+  }
+
+  input.addEventListener('change', function () {
+    var file = input.files && input.files[0];
+    if (!file) return;
+    compress(file).then(function (out) {
+      var probe = new Image();
+      probe.onload = function () {
+        out.width = probe.naturalWidth; out.height = probe.naturalHeight;
+        show(out);
+      };
+      probe.src = URL.createObjectURL(out);
+    });
+  });
+
+  document.getElementById('reselect').addEventListener('click', function () {
+    preview.hidden = true;
+    zone.hidden = false;
+    pendingFile = null;
+    input.value = '';
+    resultState.textContent = '等待上传';
+  });
+
+  // 拖拽上传
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    zone.addEventListener(ev, function (e) { e.preventDefault(); zone.classList.add('is-over'); });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    zone.addEventListener(ev, function (e) { e.preventDefault(); zone.classList.remove('is-over'); });
+  });
+  zone.addEventListener('drop', function (e) {
+    var file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) compress(file).then(show);
+  });
+
+  var MOCK = {
+    ingredient: '猪五花肉', category: '肉类', part: '五花',
+    freshness_level: '新鲜', freshness_score: 3, confidence: 0.92, defects: [],
+    storage_advice: '冷藏 0-4℃ 保存，建议 2 天内食用；如需更久请分装冷冻。',
+    risk_tips: '表面轻微血水属正常现象，若发黏或有酸味则不建议食用。',
+    cooking_advice: '适合红烧、回锅肉；切 3cm 见方块，冷水下锅焯去浮沫。'
+  };
+
+  document.getElementById('start-detect').addEventListener('click', function () {
+    if (!pendingFile) return;
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '检测中…';
+    resultState.textContent = '推理中';
+
+    var form = new FormData();
+    form.append('file', pendingFile);
+
+    fetch('/api/upload', { method: 'POST', body: form, credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.code !== 0) throw new Error(res.message || '上传失败');
+        return res.data;
+      })
+      .then(function (data) {
+        // 模型未接入：直接用本地假数据渲染，接口契约保持一致
+        setTimeout(function () {
+          render(MOCK, data.url);
+          btn.disabled = false;
+          btn.textContent = '重新检测';
+          resultState.textContent = '已完成（Mock）';
+        }, 420);
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = '开始检测';
+        resultState.textContent = '失败';
+        alert(err.message || '上传失败，请重试');
+      });
+  });
+
+  function render(d, url) {
+    document.getElementById('result-empty').hidden = true;
+    document.getElementById('result-body').hidden = false;
+    document.getElementById('r-name').textContent = d.ingredient;
+    var level = document.getElementById('r-level');
+    level.textContent = d.freshness_level;
+    level.className = 'badge ' + ({ '新鲜': 'badge-fresh', '半新鲜': 'badge-half', '不新鲜': 'badge-spoiled' }[d.freshness_level] || 'badge-neutral');
+    document.getElementById('r-part').textContent = (d.category || '') + ' · ' + (d.part || '—');
+    document.getElementById('r-conf').textContent = Math.round(d.confidence * 100) + '%';
+    document.getElementById('r-storage').textContent = d.storage_advice;
+    document.getElementById('r-risk').textContent = d.risk_tips;
+    document.getElementById('r-cook').textContent = d.cooking_advice;
+    document.querySelectorAll('#r-scale div').forEach(function (el) {
+      el.classList.remove('on-fresh', 'on-half', 'on-spoiled');
+      if (el.dataset.level === '新鲜' && d.freshness_level === '新鲜') el.classList.add('on-fresh');
+      if (el.dataset.level === '半新鲜' && d.freshness_level === '半新鲜') el.classList.add('on-half');
+      if (el.dataset.level === '不新鲜' && d.freshness_level === '不新鲜') el.classList.add('on-spoiled');
+    });
+    previewMeta.textContent = (url ? '已上传 · ' : '') + 'Mock 推理结果';
+  }
+})();
+</script>
+{% endblock %}

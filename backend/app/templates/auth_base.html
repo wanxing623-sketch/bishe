@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}{{ app_name }}{% endblock %} · {{ app_name }}</title>
+  <meta name="description" content="知鲜 —— 拍一下，知鲜、知切、知吃。">
+  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#16150f" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/layout.css">
+  <link rel="stylesheet" href="/static/css/components.css">
+  <link rel="stylesheet" href="/static/css/auth.css">
+  {% block head %}{% endblock %}
+</head>
+<body class="auth-body">
+{% include "partials/icons.html" %}
+<a class="skip-link" href="#auth-form">跳到表单</a>
+
+<div class="auth-shell">
+  <aside class="auth-aside">
+    <a class="brand" href="/">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="0.6" y="0.6" width="30.8" height="30.8" rx="7" fill="none" stroke="currentColor" stroke-opacity="0.18"/>
+        <path d="M25 7c-9 0-14 4-14 11a6.5 6.5 0 0 0 6.5 6.5C24.5 24.5 25 16 25 7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+        <path d="M7 26c1.6-6.6 5.4-10.4 11-12.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+      <span>
+        <span class="brand-name">知鲜</span>
+        <span class="brand-latin">ZHIXIAN</span>
+      </span>
+    </a>
+
+    <div class="statement">
+      <h2>拍一下，<br>知鲜、知切、知吃。</h2>
+      <p>从菜场到餐桌，把「挑、切、做、吃」这几件小事交给一次拍照。鲜度、部位、切法、营养，都在同一个页面里说清楚。</p>
+    </div>
+
+    <div class="auth-points">
+      <ul>
+        <li><svg class="ico" aria-hidden="true"><use href="#i-scan"></use></svg><span>拍照得到鲜度等级与食用期限，而不是一句「看着还行」</span></li>
+        <li><svg class="ico" aria-hidden="true"><use href="#i-leaf"></use></svg><span>按现有食材与临期顺序推荐菜谱，减少买多扔掉</span></li>
+        <li><svg class="ico" aria-hidden="true"><use href="#i-chart"></use></svg><span>热量与蛋白目标可算、可追踪，减脂不靠猜</span></li>
+      </ul>
+    </div>
+  </aside>
+
+  <main class="auth-main">
+    {% block content %}{% endblock %}
+  </main>
+</div>
+
+<script src="/static/js/app.js" defer></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

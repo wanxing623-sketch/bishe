@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% set names = {'inventory': '库存管理', 'recipe': '菜谱与营养', 'stats': '浪费分析'} %}
+{% set desc = {
+  'inventory': '记录买回来的食材、剩余天数与消耗情况，是「少浪费」的主入口。',
+  'recipe': '按现有食材匹配菜谱，并换算每道菜的热量与三大营养素。',
+  'stats': '帕累托图与控制图，定位哪类食材最容易买多坏掉。'
+} %}
+{% block title %}{{ names.get(active, '开发中') }}{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <span class="eyebrow">{{ active }}</span>
+    <h1>{{ names.get(active, '开发中') }}</h1>
+    <p>{{ desc.get(active, '') }}</p>
+  </div>
+  <span class="badge badge-neutral">待开发</span>
+</header>
+
+<div class="split">
+  <section>
+    <div class="empty" style="text-align:left;padding:34px 28px">
+      <h3>这一模块还没开始</h3>
+      <p style="max-width:56ch">
+        当前阶段（阶段一）只交付工程骨架与用户系统，页面路由已占位，导航可以正常访问，
+        以免后续开发时反复调整信息架构。功能与数据表将按计划书顺序补上。
+      </p>
+      <div class="btn-row mt-16">
+        <a class="btn btn-sm btn-ghost" href="/">回到首页</a>
+        <a class="btn btn-sm btn-quiet" href="/styleguide">查看视觉规范</a>
+      </div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card card-flat">
+      <div class="card-head"><h3>下一步</h3></div>
+      <table class="table">
+        <tbody>
+          <tr><td>M2a 检测流程</td><td class="tiny muted" style="text-align:right">假数据可点通</td></tr>
+          <tr><td>M6 库存管理</td><td class="tiny muted" style="text-align:right">可直接全真开发</td></tr>
+          <tr><td>M7 浪费 SPC</td><td class="tiny muted" style="text-align:right">帕累托 + 控制图</td></tr>
+          <tr><td>M4 / M5</td><td class="tiny muted" style="text-align:right">LLM 与营养库</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </aside>
+</div>
+{% endblock %}

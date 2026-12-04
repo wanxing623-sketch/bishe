@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}视觉规范{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Design system</span>
+    <h1>视觉规范</h1>
+    <p>单强调色、发丝分隔线、衬线标题。所有页面只从这套令牌取样式，避免风格漂移。</p>
+  </div>
+</header>
+
+<section class="section">
+  <div class="section-head"><h2>色彩</h2><span class="tiny muted">语义优先于审美</span></div>
+  <div class="swatches">
+    {% for name, var, note in [
+      ('纸底', '--paper', '页面背景'),
+      ('纸面', '--paper-raised', '卡片'),
+      ('墨', '--ink', '正文'),
+      ('次墨', '--ink-3', '说明文字'),
+      ('线', '--line', '分隔'),
+      ('草本绿', '--brand', '唯一强调色'),
+      ('新鲜', '--fresh', '等级一'),
+      ('半新鲜', '--half', '等级二'),
+      ('不新鲜', '--spoiled', '等级三')
+    ] %}
+      <div class="swatch">
+        <div class="chip" style="background: var({{ var }})"></div>
+        <div class="meta"><b>{{ name }}</b><code>{{ var }}</code><span class="muted">{{ note }}</span></div>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>文字</h2><span class="tiny muted">中文衬线标题 + 系统无衬线正文</span></div>
+  <div class="card">
+    <div class="type-row"><span class="spec">clamp 36→28 / 衬线<br>字距 0.02em</span><div><h1 style="font-size:var(--fs-28)">拍一下，知鲜、知切、知吃</h1></div></div>
+    <div class="type-row"><span class="spec">22 / 衬线</span><div><h2>今日目标与优先处理</h2></div></div>
+    <div class="type-row"><span class="spec">16 / 无衬线<br>行高 1.7</span><div><p>正文采用 16px 与 1.7 行高，单行控制在 64 个字符以内，减少阅读回扫。</p></div></div>
+    <div class="type-row"><span class="spec">13 / 说明</span><div><p class="small muted">说明性文字用 13px 灰墨，不和主信息抢层级。</p></div></div>
+    <div class="type-row"><span class="spec">数字 / 等宽</span><div><span class="num" style="font-size:var(--fs-28)">1,842 kcal</span></div></div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>控件</h2><span class="tiny muted">点击区 ≥ 44px</span></div>
+  <div class="card">
+    <div class="btn-row">
+      <button class="btn btn-primary">主要操作</button>
+      <button class="btn btn-ghost">次要操作</button>
+      <button class="btn btn-quiet">弱操作</button>
+      <button class="btn btn-danger">丢弃</button>
+      <button class="btn btn-primary" disabled>不可用</button>
+    </div>
+    <hr class="divider">
+    <div class="btn-row">
+      <span class="badge badge-fresh">新鲜</span>
+      <span class="badge badge-half">半新鲜</span>
+      <span class="badge badge-spoiled">不新鲜</span>
+      <span class="badge badge-neutral">已过期</span>
+    </div>
+    <hr class="divider">
+    <div class="field" style="max-width:320px">
+      <label class="label" for="demo-input">输入框 <span class="hint">带单位后缀</span></label>
+      <div class="input-affix">
+        <input class="input" id="demo-input" placeholder="63.5">
+        <span class="affix">kg</span>
+      </div>
+      <span class="field-error">体重需在 30-200kg 之间</span>
+    </div>
+    <hr class="divider">
+    <div class="note">
+      <svg class="ico" aria-hidden="true"><use href="#i-info"></use></svg>
+      <span>提示条只用于影响决策的信息，不用于装饰。</span>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>数据展示</h2></div>
+  <div class="metrics">
+    <div class="metric"><div class="metric-label">热量</div><div class="metric-value">1,842<span class="unit">kcal</span></div><div class="metric-foot">减脂 · TDEE 2,342</div></div>
+    <div class="metric"><div class="metric-label">蛋白质</div><div class="metric-value">114<span class="unit">g</span></div><div class="metric-foot">1.8 g/kg 体重</div></div>
+    <div class="metric"><div class="metric-label">脂肪</div><div class="metric-value">56<span class="unit">g</span></div><div class="metric-foot">约 27.5% 热量</div></div>
+    <div class="metric"><div class="metric-label">碳水</div><div class="metric-value">196<span class="unit">g</span></div><div class="metric-foot">剩余热量折算</div></div>
+  </div>
+  <div class="card mt-16">
+    <div class="bar" style="height:10px">
+      <span class="bar-p" style="width:26%"></span>
+      <span class="bar-f" style="width:28%"></span>
+      <span class="bar-c" style="width:46%"></span>
+    </div>
+    <div class="bar-legend">
+      <span><i class="bar-p"></i>蛋白 26%</span>
+      <span><i class="bar-f"></i>脂肪 28%</span>
+      <span><i class="bar-c"></i>碳水 46%</span>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>为什么要这样做</h2></div>
+  <div class="grid-3">
+    <div class="card card-flat">
+      <h3 style="font-size:var(--fs-15)">单一强调色</h3>
+      <p class="small muted mt-8">整站只用一个绿。鲜度三色是语义色，只在结果处出现，避免「七彩仪表盘」的廉价感。</p>
+    </div>
+    <div class="card card-flat">
+      <h3 style="font-size:var(--fs-15)">不用渐变与投影</h3>
+      <p class="small muted mt-8">层级靠 1px 发丝线与留白建立。阴影只在浮层出现，减少视觉噪声。</p>
+    </div>
+    <div class="card card-flat">
+      <h3 style="font-size:var(--fs-15)">数字等宽</h3>
+      <p class="small muted mt-8">所有数值用等宽字体，避免更新时字宽跳动，也方便纵向比对。</p>
+    </div>
+  </div>
+</section>
+{% endblock %}

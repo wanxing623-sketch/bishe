@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# 本地数据与上传文件
+backend/data/
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# 模型权重与数据集（体积大，不入库）
+ml/datasets/*
+!ml/datasets/.gitkeep
+ml/exported_models/*
+!ml/exported_models/.gitkeep
+*.pt
+*.pth
+*.onnx
+
+# 环境与工具
+.env
+.DS_Store
+.idea/
+.vscode/
+.pytest_cache/

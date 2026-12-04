@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}我的 · 健康档案{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Profile</span>
+    <h1>健康档案</h1>
+    <p>这些数字决定了后续菜谱推荐的分量与你的每日目标，改动后立即生效。</p>
+  </div>
+  {% if target %}
+    <span class="badge badge-fresh">{{ target.goal_label }}</span>
+  {% endif %}
+</header>
+
+{% if onboarding %}
+  <div class="note mb-24">
+    <svg class="ico" aria-hidden="true"><use href="#i-info"></use></svg>
+    <span>账号创建成功。先填一份档案，我们才能算出你的热量与蛋白质目标；只填一次，之后可随时修改。</span>
+  </div>
+{% elif saved %}
+  <div class="note mb-24">
+    <svg class="ico" aria-hidden="true"><use href="#i-check"></use></svg>
+    <span>档案已保存，四项营养目标已按最新数据重算。</span>
+  </div>
+{% endif %}
+
+<div class="split">
+  {# ------------------------- 左：表单 ------------------------- #}
+  <section>
+    <div class="card">
+      <div class="card-head">
+        <h3>基础信息</h3>
+        <span class="tiny muted">用于计算 BMR 与 TDEE</span>
+      </div>
+
+      {% if errors and errors.form %}
+        <div class="form-error" role="alert">{{ errors.form }}</div>
+      {% endif %}
+
+      <p class="tiny muted mb-16" data-live-target style="font-family:var(--font-mono)">输入身高体重后即时预估</p>
+
+      <form method="post" action="/me" novalidate id="profile-form">
+        <div class="field-row">
+          <div class="field">
+            <label class="label" for="age">年龄</label>
+            <div class="input-affix">
+              <input class="input {% if errors and errors.age %}is-invalid{% endif %}" id="age" name="age"
+                     type="number" inputmode="numeric" min="10" max="100" step="1" required
+                     value="{{ form.age or '' }}" placeholder="24">
+              <span class="affix">岁</span>
+            </div>
+            {% if errors and errors.age %}<span class="field-error">{{ errors.age }}</span>{% endif %}
+          </div>
+
+          <div class="field">
+            <label class="label" for="gender">性别</label>
+            <select class="select" id="gender" name="gender">
+              {% for value, text in gender_labels.items() %}
+                <option value="{{ value }}" {% if form.gender == value %}selected{% endif %}>{{ text }}</option>
+              {% endfor %}
+            </select>
+            <span class="tiny muted">影响 BMR 公式常数项</span>
+          </div>
+        </div>
+
+        <div class="field-row mt-16">
+          <div class="field">
+            <span class="label">身高</span>
+            <div class="input-affix">
+              <input class="input {% if errors and errors.height_cm %}is-invalid{% endif %}" id="height_cm"
+                     name="height_cm" type="number" inputmode="decimal" min="120" max="230" step="0.5" required
+                     value="{{ form.height_cm or '' }}" placeholder="172">
+              <span class="affix">cm</span>
+            </div>
+            {% if errors and errors.height_cm %}<span class="field-error">{{ errors.height_cm }}</span>{% endif %}
+          </div>
+          <div class="field">
+            <span class="label">体重</span>
+            <div class="input-affix">
+              <input class="input {% if errors and errors.weight_kg %}is-invalid{% endif %}" id="weight_kg"
+                     name="weight_kg" type="number" inputmode="decimal" min="30" max="200" step="0.1" required
+                     value="{{ form.weight_kg or '' }}" placeholder="63.5">
+              <span class="affix">kg</span>
+            </div>
+            {% if errors and errors.weight_kg %}<span class="field-error">{{ errors.weight_kg }}</span>{% endif %}
+          </div>
+        </div>
+
+        <div class="field mt-24">
+          <span class="label">目标 <span class="hint">决定热量增减与蛋白系数</span></span>
+          <div class="radio-set">
+            {% for value, text in goal_labels.items() %}
+              <input type="radio" name="goal" id="goal-{{ value }}" value="{{ value }}"
+                     {% if (form.goal or 'maintain') == value %}checked{% endif %}>
+              <label for="goal-{{ value }}">{{ text }}</label>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="field mt-24">
+          <span class="label">日常活动量</span>
+          <div class="radio-set">
+            {% for value, text in activity_labels.items() %}
+              <input type="radio" name="activity_level" id="act-{{ value }}" value="{{ value }}"
+                     {% if (form.activity_level or 'light') == value %}checked{% endif %}>
+              <label for="act-{{ value }}">{{ text }}</label>
+            {% endfor %}
+          </div>
+          <span class="tiny muted">依次对应活动系数 1.2 / 1.375 / 1.55 / 1.725</span>
+        </div>
+
+        <hr class="divider">
+
+        <div class="field">
+          <label class="label" for="allergies">过敏 / 忌口 <span class="hint">逗号分隔，推荐时会排除</span></label>
+          <input class="input" id="allergies" name="allergies" maxlength="200"
+                 value="{{ form.allergies or '' }}" placeholder="如：花生, 虾, 香菜">
+        </div>
+
+        <div class="field">
+          <label class="label" for="taste_prefs">口味偏好 <span class="hint">可留空</span></label>
+          <input class="input" id="taste_prefs" name="taste_prefs" maxlength="200"
+                 value="{{ form.taste_prefs or '' }}" placeholder="如：清淡, 微辣, 少油">
+        </div>
+
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit">{{ '保存档案' if profile else '创建档案' }}</button>
+          <button class="btn btn-ghost" type="reset" id="reset-form">重置</button>
+          <span class="spacer"></span>
+          {% if profile %}
+            <span class="tiny muted">最近更新：{{ profile.updated_at.strftime('%Y-%m-%d %H:%M') }}</span>
+          {% endif %}
+        </div>
+      </form>
+    </div>
+  </section>
+
+  {# ------------------------- 右：计算结果 ------------------------- #}
+  <aside>
+    {% if target %}
+      <div class="card">
+        <div class="card-head">
+          <h3>每日目标</h3>
+          <span class="tiny muted">Mifflin-St Jeor</span>
+        </div>
+
+        <div class="target-card">
+          <div class="target-head">
+            <div>
+              <div class="metric-label">热量</div>
+              <div class="tiny muted">
+                TDEE <span class="num">{{ target.tdee }}</span> kcal{% if target.kcal_delta %} ·
+                {{ '+' if target.kcal_delta > 0 else '−' }}{{ target.kcal_delta | abs }}{% endif %}
+              </div>
+            </div>
+            <div class="big">{{ target.kcal_target }}<small>kcal</small></div>
+          </div>
+
+          <div class="bar" role="img"
+               aria-label="蛋白质 {{ target.protein_g }} 克，脂肪 {{ target.fat_g }} 克，碳水 {{ target.carbs_g }} 克">
+            {% set p_kcal = target.protein_g * 4 %}
+            {% set f_kcal = target.fat_g * 9 %}
+            {% set c_kcal = target.carbs_g * 4 %}
+            {% set total = (p_kcal + f_kcal + c_kcal) or 1 %}
+            <span class="bar-p" style="width: {{ (p_kcal / total * 100) | round(1) }}%"></span>
+            <span class="bar-f" style="width: {{ (f_kcal / total * 100) | round(1) }}%"></span>
+            <span class="bar-c" style="width: {{ (c_kcal / total * 100) | round(1) }}%"></span>
+          </div>
+          <div class="bar-legend">
+            <span><i class="bar-p"></i>蛋白 <b class="num">{{ target.protein_g }}</b>g · {{ (p_kcal / total * 100) | round }}%</span>
+            <span><i class="bar-f"></i>脂肪 <b class="num">{{ target.fat_g }}</b>g · {{ (f_kcal / total * 100) | round }}%</span>
+            <span><i class="bar-c"></i>碳水 <b class="num">{{ target.carbs_g }}</b>g · {{ (c_kcal / total * 100) | round }}%</span>
+          </div>
+        </div>
+
+        <hr class="divider">
+
+        <dl class="dl">
+          <div>
+            <dt>BMI</dt>
+            <dd><span class="num">{{ target.bmi }}</span> <span class="tiny muted">{{ target.bmi_label }}</span></dd>
+          </div>
+          <div>
+            <dt>基础代谢 BMR</dt>
+            <dd><span class="num">{{ target.bmr }}</span> <span class="tiny muted">kcal</span></dd>
+          </div>
+          <div>
+            <dt>总消耗 TDEE</dt>
+            <dd><span class="num">{{ target.tdee }}</span> <span class="tiny muted">kcal</span></dd>
+          </div>
+          <div>
+            <dt>活动系数</dt>
+            <dd><span class="num">{{ target.activity_factor }}</span></dd>
+          </div>
+        </dl>
+
+        <p class="card-note">
+          计算方式：BMR = 10×体重 + 6.25×身高 − 5×年龄 {{ '+5' if form.gender == 'male' else '−161' }}；
+          TDEE = BMR × 活动系数；{% if target.kcal_delta %}{{ target.goal_label }}目标下热量调整为 {{ '+' if target.kcal_delta > 0 else '−' }}{{ target.kcal_delta | abs }} kcal；{% else %}{{ target.goal_label }}目标下不增减热量；{% endif %}
+          蛋白质按 {{ 1.8 if target.goal in ['lose_fat', 'gain_muscle'] else (1.6 if target.goal in ['maintain', 'control_sugar'] else 1.4) }} g/kg 计。
+        </p>
+      </div>
+
+      <div class="card card-flat mt-16">
+        <div class="card-head"><h3>档案摘要</h3></div>
+        <dl class="dl">
+          <div><dt>年龄 / 性别</dt><dd>{{ profile.age }} 岁 · {{ gender_labels[profile.gender] }}</dd></div>
+          <div><dt>身高 / 体重</dt><dd><span class="num">{{ profile.height_cm }}</span>cm · <span class="num">{{ profile.weight_kg }}</span>kg</dd></div>
+          <div><dt>目标</dt><dd>{{ goal_labels[profile.goal] }}</dd></div>
+          <div><dt>活动量</dt><dd>{{ activity_labels[profile.activity_level] }}</dd></div>
+          <div style="grid-column: 1 / -1">
+            <dt>过敏 / 忌口</dt>
+            <dd>{% if profile.allergies %}{{ profile.allergies }}{% else %}<span class="muted">未填写</span>{% endif %}</dd>
+          </div>
+          <div style="grid-column: 1 / -1">
+            <dt>口味偏好</dt>
+            <dd>{% if profile.taste_prefs %}{{ profile.taste_prefs }}{% else %}<span class="muted">未填写</span>{% endif %}</dd>
+          </div>
+        </dl>
+      </div>
+    {% else %}
+      <div class="empty">
+        <svg class="ico" aria-hidden="true"><use href="#i-user"></use></svg>
+        <h3>还没有计算结果</h3>
+        <p>填写左侧档案后，这里会显示 BMI、基础代谢、每日热量与三大宏量营养素目标。</p>
+      </div>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // 重置回上次保存值（原生 reset 会回到页面初次渲染值，这里用显式刷新保证一致）
+  var resetBtn = document.getElementById('reset-form');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      window.location.reload();
+    });
+  }
+</script>
+{% endblock %}

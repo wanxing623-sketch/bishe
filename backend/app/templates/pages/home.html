@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}首页{% endblock %}
+
+{% block content %}
+<section class="greet page-head">
+  <div>
+    <span class="date">{{ now.strftime('%Y.%m.%d') }} · 星期{{ '一二三四五六日'[now.weekday()] }}</span>
+    <h1>{{ user.nickname or user.username }}，今天想先处理哪件事？</h1>
+    <p>冰箱里的东西比菜单更值得先看——先从快坏的吃起，通常比重新买菜省事。</p>
+  </div>
+  <div class="btn-row">
+    <a class="btn btn-primary" href="/detect">
+      <svg width="16" height="16" aria-hidden="true"><use href="#i-camera"></use></svg>
+      拍照检测
+    </a>
+    {% if not profile %}
+      <a class="btn btn-ghost" href="/me">填写健康档案</a>
+    {% endif %}
+  </div>
+</section>
+
+{% if not profile %}
+  <div class="note mb-24">
+    <svg class="ico" aria-hidden="true"><use href="#i-info"></use></svg>
+    <span>
+      还没有健康档案，因此暂时无法给出热量与蛋白目标。
+      <a href="/me">花 30 秒填完</a>，之后的菜谱分量会按你的目标换算。
+    </span>
+  </div>
+{% endif %}
+
+{# ---------- 今日目标 ---------- #}
+<section class="section" aria-labelledby="h-targets">
+  <div class="section-head">
+    <h2 id="h-targets">今日目标</h2>
+    <a class="tiny" href="/me">调整档案 →</a>
+  </div>
+
+  {% if target %}
+    <div class="metrics">
+      <div class="metric">
+        <div class="metric-label">热量</div>
+        <div class="metric-value">{{ target.kcal_target }}<span class="unit">kcal</span></div>
+        <div class="metric-foot">{{ target.goal_label }} · TDEE <span class="num">{{ target.tdee }}</span></div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">蛋白质</div>
+        <div class="metric-value">{{ target.protein_g }}<span class="unit">g</span></div>
+        <div class="metric-foot">{{ '1.8' if target.goal in ['lose_fat','gain_muscle'] else '1.6' }} g/kg 体重</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">脂肪</div>
+        <div class="metric-value">{{ target.fat_g }}<span class="unit">g</span></div>
+        <div class="metric-foot">约 27.5% 热量</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">碳水</div>
+        <div class="metric-value">{{ target.carbs_g }}<span class="unit">g</span></div>
+        <div class="metric-foot">剩余热量折算</div>
+      </div>
+    </div>
+  {% else %}
+    <div class="empty">
+      <svg class="ico" aria-hidden="true"><use href="#i-chart"></use></svg>
+      <h3>目标尚未生成</h3>
+      <p>填写身高、体重、年龄、目标与活动量后，这里会出现每日热量与三大营养素目标。</p>
+      <a class="btn btn-sm btn-ghost mt-16" href="/me">去填写档案</a>
+    </div>
+  {% endif %}
+</section>
+
+{# ---------- 主区：待办 + 侧注 ---------- #}
+<div class="split">
+  <section class="section" aria-labelledby="h-todo">
+    <div class="section-head">
+      <h2 id="h-todo">优先处理</h2>
+      <span class="tiny muted">按剩余保质期排序</span>
+    </div>
+
+    {# M6 上线后替换为真实库存数据；此处先用静态骨架说明交互形态 #}
+    <div class="empty" style="text-align:left;padding:26px 24px">
+      <h3>库存为空</h3>
+      <p style="max-width:52ch">
+        在检测结果页点「放入库存」，或到库存页手动添加。系统会按剩余天数排序，
+        把最先要坏的 3-5 样放在这里，并据此推荐今天能做的菜。
+      </p>
+      <div class="btn-row mt-16">
+        <a class="btn btn-sm btn-ghost" href="/detect">先拍一样东西</a>
+        <a class="btn btn-sm btn-quiet" href="/inventory">了解库存页</a>
+      </div>
+    </div>
+
+    <div class="mt-32">
+      <div class="section-head">
+        <h2>食材怎么用</h2>
+        <span class="tiny muted">三步闭环</span>
+      </div>
+      <ol class="steps">
+        <li>
+          <h3>拍下食材</h3>
+          <p>识别种类与部位，给出鲜度等级、食用期限与选购建议。</p>
+        </li>
+        <li>
+          <h3>决定怎么处理</h3>
+          <p>按烹饪方式推荐切法与厚度，顺纹逆纹说清楚，避免越切越柴。</p>
+        </li>
+        <li>
+          <h3>做一顿合适的饭</h3>
+          <p>用现有食材匹配菜谱，自动换算热量与蛋白，不够的部分再补买。</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <aside class="section">
+    <div class="card">
+      <div class="card-head">
+        <h3>本周概览</h3>
+        <span class="tiny muted">数据接入后自动统计</span>
+      </div>
+      <dl class="dl" style="grid-template-columns:1fr 1fr">
+        <div><dt>检测次数</dt><dd><span class="num">0</span></dd></div>
+        <div><dt>入库食材</dt><dd><span class="num">0</span></dd></div>
+        <div><dt>临期提醒</dt><dd><span class="num">0</span></dd></div>
+        <div><dt>浪费记录</dt><dd><span class="num">0</span></dd></div>
+      </dl>
+      <p class="card-note">
+        浪费数据会汇总成帕累托图与控制图，用来定位「哪类食材最容易买多坏掉」——这是本项目的核心分析模块。
+      </p>
+    </div>
+
+    <div class="card card-flat mt-16">
+      <div class="card-head"><h3>开发进度</h3></div>
+      <table class="table">
+        <tbody>
+          <tr><td>工程骨架 + 用户系统</td><td style="text-align:right"><span class="badge badge-fresh">已完成</span></td></tr>
+          <tr><td>检测流程（Mock 推理）</td><td style="text-align:right"><span class="badge badge-neutral">骨架已就绪</span></td></tr>
+          <tr><td>库存与浪费 SPC</td><td style="text-align:right"><span class="badge badge-neutral">待开发</span></td></tr>
+          <tr><td>切配 / 菜谱（LLM）</td><td style="text-align:right"><span class="badge badge-neutral">待开发</span></td></tr>
+        </tbody>
+      </table>
+      <p class="card-note">接口文档见 <a href="/api/docs">/api/docs</a>，视觉规范见 <a href="/styleguide">/styleguide</a>。</p>
+    </div>
+  </aside>
+</div>
+{% endblock %}

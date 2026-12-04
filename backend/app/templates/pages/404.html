@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}页面不存在{% endblock %}
+
+{% block content %}
+<div style="max-width:44ch;padding:72px 0">
+  <span class="eyebrow">404</span>
+  <h1 style="margin-top:8px">这一页不存在</h1>
+  <p class="muted mt-12">可能是链接过期，或者这个模块还没有上线。回到首页继续。</p>
+  <div class="btn-row mt-24">
+    <a class="btn btn-primary" href="/">回到首页</a>
+    <a class="btn btn-ghost" href="/detect">去检测</a>
+  </div>
+</div>
+{% endblock %}

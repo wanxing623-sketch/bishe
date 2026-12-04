@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}服务异常{% endblock %}
+
+{% block content %}
+<div style="max-width:44ch;padding:72px 0">
+  <span class="eyebrow">500</span>
+  <h1 style="margin-top:8px">服务开小差了</h1>
+  <p class="muted mt-12">错误已经记录在服务端日志里。稍后刷新，或回到首页重新开始。</p>
+  <div class="btn-row mt-24">
+    <a class="btn btn-primary" href="/">回到首页</a>
+  </div>
+</div>
+{% endblock %}

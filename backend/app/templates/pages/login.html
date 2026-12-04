@@ -1,0 +1,118 @@
+{% extends "auth_base.html" %}
+{% set is_register = mode == 'register' %}
+{% block title %}{{ '注册' if is_register else '登录' }}{% endblock %}
+
+{% block content %}
+<div class="auth-card">
+  <h1>{{ '创建账号' if is_register else '欢迎回来' }}</h1>
+  <p class="auth-sub">
+    {% if is_register %}
+      只需用户名与密码。注册后会引导你填一份健康档案，用来计算每日热量与蛋白质目标。
+    {% else %}
+      登录后继续上次的检测记录与饮食目标。
+    {% endif %}
+  </p>
+
+  {% if errors and errors.form %}
+    <div class="form-error" role="alert">
+      <svg class="ico" width="16" height="16" aria-hidden="true"><use href="#i-info"></use></svg>
+      <span>{{ errors.form }}</span>
+    </div>
+  {% endif %}
+
+  {% if is_register %}
+  <form method="post" action="/register" novalidate id="auth-form">
+    <div class="field">
+      <label class="label" for="username">用户名</label>
+      <input class="input {% if errors.username %}is-invalid{% endif %}" id="username" name="username"
+             value="{{ values.username if values else '' }}" autocomplete="username"
+             required minlength="3" maxlength="32" aria-describedby="username-hint"
+             {% if errors.username %}aria-invalid="true"{% endif %} autofocus>
+      <span class="tiny muted" id="username-hint">3-32 位，仅限字母、数字、下划线</span>
+      {% if errors.username %}<span class="field-error">{{ errors.username }}</span>{% endif %}
+    </div>
+
+    <div class="field">
+      <label class="label" for="nickname">昵称 <span class="hint">可留空</span></label>
+      <input class="input" id="nickname" name="nickname" value="{{ values.nickname if values else '' }}"
+             maxlength="32" autocomplete="nickname" placeholder="想让别人怎么称呼你">
+    </div>
+
+    <div class="field">
+      <label class="label" for="password">密码</label>
+      <div class="pw-wrap">
+        <input class="input {% if errors.password %}is-invalid{% endif %}" id="password" name="password"
+               type="password" required minlength="6" autocomplete="new-password"
+               {% if errors.password %}aria-invalid="true"{% endif %}>
+        <button class="pw-toggle" type="button" data-pw-toggle="password" aria-label="显示密码">显示</button>
+      </div>
+      {% if errors.password %}<span class="field-error">{{ errors.password }}</span>{% else %}
+        <span class="tiny muted">至少 6 位，建议混合字母与数字</span>
+      {% endif %}
+    </div>
+
+    <div class="field">
+      <label class="label" for="password2">确认密码</label>
+      <div class="pw-wrap">
+        <input class="input {% if errors.password2 %}is-invalid{% endif %}" id="password2" name="password2"
+               type="password" required autocomplete="new-password"
+               {% if errors.password2 %}aria-invalid="true"{% endif %}>
+        <button class="pw-toggle" type="button" data-pw-toggle="password2" aria-label="显示密码">显示</button>
+      </div>
+      {% if errors.password2 %}<span class="field-error">{{ errors.password2 }}</span>{% endif %}
+    </div>
+
+    <div class="form-actions" style="border-top:0;padding-top:20px;margin-top:18px">
+      <button class="btn btn-primary btn-block" type="submit">注册并填写档案</button>
+    </div>
+  </form>
+  {% else %}
+  <form method="post" action="/login" novalidate id="auth-form">
+    <input type="hidden" name="next" value="{{ next or '/' }}">
+    <div class="field">
+      <label class="label" for="username">用户名</label>
+      <input class="input {% if errors and errors.form %}is-invalid{% endif %}" id="username" name="username"
+             value="{{ values.username if values else '' }}" autocomplete="username" required autofocus>
+    </div>
+    <div class="field">
+      <label class="label" for="password">密码</label>
+      <div class="pw-wrap">
+        <input class="input" id="password" name="password" type="password" required autocomplete="current-password">
+        <button class="pw-toggle" type="button" data-pw-toggle="password" aria-label="显示密码">显示</button>
+      </div>
+    </div>
+    <div class="form-actions" style="border-top:0;padding-top:20px;margin-top:18px">
+      <button class="btn btn-primary btn-block" type="submit">登录</button>
+    </div>
+  </form>
+  {% endif %}
+
+  <div class="auth-switch">
+    {% if is_register %}
+      <span>已经有账号了？</span><a href="/login">直接登录</a>
+    {% else %}
+      <span>还没有账号？</span><a href="/register">用一分钟注册</a>
+    {% endif %}
+  </div>
+
+  <p class="auth-foot">
+    毕设演示环境：数据仅保存在本地数据库，不上传第三方服务。
+  </p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // 密码可见性切换：只做增强，不改变表单语义
+  document.querySelectorAll('[data-pw-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var input = document.getElementById(btn.dataset.pwToggle);
+      if (!input) return;
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.textContent = show ? '隐藏' : '显示';
+      btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+    });
+  });
+</script>
+{% endblock %}
