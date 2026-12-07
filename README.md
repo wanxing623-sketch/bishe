@@ -1,7 +1,7 @@
 # APEX LINK · 双端体感赛车（Web 端）
 
 基于 **WiFi 热点 / 局域网** 的双端互联第一人称 3D Web 赛车项目：
-- **显示端（PC / 平板主机）**：Three.js 第一人称 3D 驾驶舱视角（联动旋转 3D 方向盘、实时车内仪表屏、动态 FOV、重量转移、程序化引擎音效、滨海弯道 3 圈计时赛）。
+- **显示端（PC / 平板主机）**：Three.js 第一人称 3D 驾驶舱视角（联动旋转 3D 方向盘、实时车内仪表屏、动态 FOV 与弯心预瞄、飘移烟雾与尾焰、重量转移、程序化引擎音效、**4 张主题 3D 赛道**与 **AI 对手同场竞速**）。
 - **控制端（移动端手机）**：手机扫码 10 秒配对，利用 **旋转矢量传感器（四元数） / DeviceOrientation / IMU 互补滤波** 化身 60Hz 无线体感方向盘，配备双拇指多点触控线性油门/刹车踏板、一键归零校准、手感曲线调校与碰撞/路肩震动反馈。
 
 ---
@@ -145,6 +145,7 @@ location /ws {
 - `/`（或 `/host`）：显示端 3D 赛车主机（自动弹出扫码配对窗）
   - `WASD` / 方向键：键盘备用试驾（`Space` 刹车）
   - `C`：切换视角（第一人称驾驶舱 / 引擎盖 / 追尾）
+  - `T`：切换赛道地图（蔚蓝海岸 / 落日山谷 / 霓虹夜城 / 红岩大奖赛）与 AI 对手数量
   - `R`：复位赛车至赛道中心
   - `Shift`：切换 `D / R` 挡位（停稳后长按刹车亦会自动倒车）
   - `P` / `Q`：打开/关闭二维码配对窗口
@@ -172,11 +173,13 @@ location /ws {
 │   │   ├── PairingModal.tsx      # 10 秒扫码配对弹窗与网卡切换
 │   │   ├── TelemetryInspector.tsx# 协议与延迟遥测监视器
 │   │   ├── SteeringCurveChart.tsx# 实时非线性转向曲线 SVG
-│   │   └── TrackMinimap.tsx      # 赛道实时小地图
+│   │   ├── TrackMinimap.tsx      # 赛道实时小地图（含 AI 对手位置）
+│   │   └── TrackSelector.tsx     # 4 主题赛道地图与 AI 对手数量选择器
 │   ├── game/
-│   │   ├── track.ts              # 滨海弯道 Catmull-Rom 闭环赛道与投影
-│   │   ├── vehiclePhysics.ts     # GT 车辆物理、挡位、碰撞滑动与圈速计时
-│   │   ├── raceScene.ts          # Three.js 3D 驾驶舱、环境光影与程序化纹理
+│   │   ├── track.ts              # 4 张主题 Catmull-Rom 闭环赛道与投影
+│   │   ├── aiRacers.ts           # AI 对手赛车路径规划、避让超车、尾流与实时排名
+│   │   ├── vehiclePhysics.ts     # GT 车辆物理、可控漂移、挡位、碰撞滑动与圈速计时
+│   │   ├── raceScene.ts          # Three.js 多主题 3D 场景、AI 赛车、漂移烟雾与驾驶舱
 │   │   └── audioEngine.ts        # Web Audio 程序化引擎与碰撞音效
 │   ├── net/linkClient.ts         # WebSocket + WebRTC UDP 自动升级客户端
 │   └── sensors/

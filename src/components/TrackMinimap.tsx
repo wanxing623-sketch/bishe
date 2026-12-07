@@ -1,11 +1,19 @@
 import React, { useMemo } from 'react';
 import type { TrackDefinition } from '../game/track';
 
+export interface MinimapRivalDot {
+  id: string;
+  x: number;
+  z: number;
+  color: string;
+}
+
 interface TrackMinimapProps {
   track: TrackDefinition;
   carX: number;
   carZ: number;
   carHeading: number;
+  rivals?: MinimapRivalDot[];
   size?: number;
 }
 
@@ -14,6 +22,7 @@ export const TrackMinimap: React.FC<TrackMinimapProps> = ({
   carX,
   carZ,
   carHeading,
+  rivals = [],
   size = 148,
 }) => {
   const pad = 16;
@@ -45,39 +54,60 @@ export const TrackMinimap: React.FC<TrackMinimapProps> = ({
 
   const cx = carX * scale + offsetX;
   const cy = carZ * scale + offsetZ;
-  // Forward in XZ is (sin(h), cos(h)). On SVG where +X is right and +Y is down (+Z):
-  // Default arrow triangle points UP (0, -1). Angle to (sin(h), cos(h)) in SVG CW degrees:
   const angleDeg = (Math.atan2(Math.sin(carHeading), -Math.cos(carHeading)) * 180) / Math.PI;
 
   return (
-    <div className="rounded-2xl bg-slate-950/62 backdrop-blur-md border border-white/12 p-2 shadow-xl">
+    <div className="rounded-2xl bg-slate-950/66 backdrop-blur-md border border-white/12 p-2 shadow-xl">
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="block">
-        {/* Track outer halo */}
         <path
           d={pathD}
           fill="none"
-          stroke="rgba(15, 23, 42, 0.85)"
+          stroke="rgba(15, 23, 42, 0.88)"
           strokeWidth="10"
           strokeLinejoin="round"
         />
-        {/* Track tarmac */}
         <path
           d={pathD}
           fill="none"
-          stroke="rgba(226, 232, 240, 0.72)"
+          stroke={track.theme.isNight ? 'rgba(34, 211, 238, 0.65)' : 'rgba(226, 232, 240, 0.72)'}
           strokeWidth="5"
           strokeLinejoin="round"
         />
-        {/* Start / Finish gate marker */}
-        <circle cx={startPt.x} cy={startPt.y} r="4.2" fill="#f8fafc" stroke="#0f172a" strokeWidth="1.5" />
-        {/* Player arrow */}
+        <circle
+          cx={startPt.x}
+          cy={startPt.y}
+          r="4.2"
+          fill="#f8fafc"
+          stroke="#0f172a"
+          strokeWidth="1.5"
+        />
+
+        {/* AI rival dots */}
+        {rivals.map((r) => (
+          <circle
+            key={r.id}
+            cx={(r.x * scale + offsetX).toFixed(1)}
+            cy={(r.z * scale + offsetZ).toFixed(1)}
+            r="3.8"
+            fill={r.color}
+            stroke="#0f172a"
+            strokeWidth="1.2"
+          />
+        ))}
+
+        {/* Player arrow on top */}
         <g transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)}) rotate(${angleDeg.toFixed(1)})`}>
           <circle r="7.5" fill="rgba(249, 115, 22, 0.28)" />
-          <polygon points="0,-6.5 4.8,5.2 0,2.8 -4.8,5.2" fill="#f97316" stroke="#fff" strokeWidth="1" />
+          <polygon
+            points="0,-6.5 4.8,5.2 0,2.8 -4.8,5.2"
+            fill="#f97316"
+            stroke="#fff"
+            strokeWidth="1"
+          />
         </g>
       </svg>
-      <div className="flex items-center justify-between px-1.5 -mt-1 text-[10px] font-semibold tracking-wider text-slate-300/90 uppercase">
-        <span>{track.name}</span>
+      <div className="flex items-center justify-between px-1.5 -mt-1 text-[10px] font-semibold tracking-wider text-slate-300/90">
+        <span className="truncate">{track.name}</span>
         <span className="font-mono text-slate-400">{(track.totalLength / 1000).toFixed(2)} km</span>
       </div>
     </div>
