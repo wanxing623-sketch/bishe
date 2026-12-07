@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Check,
   CheckCircle2,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { ServerInfoResponse } from '@shared/protocol';
 import type { LinkMetrics } from '../net/linkClient';
+import { buildControllerUrl, getAppBaseUrl } from '../net/runtimeMode';
 import { formatSensorLabel } from '../sensors/motionSensor';
 import { getLatencyColorClass } from '../utils/format';
 
@@ -106,18 +108,48 @@ export const PairingModal: React.FC<PairingModalProps> = ({
 
   const pairingUrl = useMemo(() => {
     if (!metrics.room) return '';
-    return `${activeOrigin}/controller?room=${metrics.room}`;
-  }, [activeOrigin, metrics.room]);
+    if (metrics.staticMode) {
+      return buildControllerUrl(getAppBaseUrl(), metrics.room, false);
+    }
+    return buildControllerUrl(activeOrigin, metrics.room, false);
+  }, [activeOrigin, metrics.room, metrics.staticMode]);
 
   const localSimUrl = useMemo(() => {
-    if (!metrics.room) return '/controller?sim=1';
-    return `${browserOrigin}/controller?room=${metrics.room}&sim=1`;
-  }, [browserOrigin, metrics.room]);
+    const base = metrics.staticMode ? getAppBaseUrl() : browserOrigin;
+    if (!metrics.room) {
+      return metrics.staticMode ? `${base}?mode=controller&sim=1` : '/controller?sim=1';
+    }
+    return buildControllerUrl(base, metrics.room, true);
+  }, [browserOrigin, metrics.room, metrics.staticMode]);
 
-  const qrImageSrc = useMemo(() => {
-    if (!pairingUrl) return '';
-    return `/api/qr?url=${encodeURIComponent(pairingUrl)}`;
-  }, [pairingUrl]);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  useEffect(() => {
+    let cancelled = false;
+    if (!pairingUrl) {
+      setQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(pairingUrl, {
+      errorCorrectionLevel: 'M',
+      margin: 1,
+      width: 384,
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQrDataUrl(metrics.staticMode ? '' : `/api/qr?url=${encodeURIComponent(pairingUrl)}`);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pairingUrl, metrics.staticMode]);
 
   const pairingIsHttps = activeOrigin.startsWith('https://');
   const isPaired = metrics.status === 'paired';
@@ -199,15 +231,15 @@ export const PairingModal: React.FC<PairingModalProps> = ({
               <span className="absolute -bottom-1 -left-1 w-5 h-5 border-b-[3px] border-l-[3px] border-orange-500 rounded-bl-lg" />
               <span className="absolute -bottom-1 -right-1 w-5 h-5 border-b-[3px] border-r-[3px] border-orange-500 rounded-br-lg" />
 
-              {qrImageSrc ? (
+              {qrDataUrl ? (
                 <img
-                  src={qrImageSrc}
+                  src={qrDataUrl}
                   alt={`扫码配对房间 ${metrics.room}`}
                   className="w-48 h-48 block rounded-lg"
                 />
               ) : (
                 <div className="w-48 h-48 flex items-center justify-center text-slate-500 text-xs font-medium">
-                  正在分配房间码…
+                  正在生成二维码…
                 </div>
               )}
 
@@ -303,10 +335,18 @@ export const PairingModal: React.FC<PairingModalProps> = ({
             <div className="space-y-3">
               {/* HTTPS status badge */}
               {pairingIsHttps ? (
-                <div className="flex items-center gap-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/25 px-3.5 py-2 text-xs text-emerald-200">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+                <div className="flex items-start gap-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/25 px-3.5 py-2 text-xs text-emerald-200">
+                  <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="font-semibold">HTTPS 安全连接已就绪</strong> — iOS 13+ Safari 与 Android Chrome 可直接请求陀螺仪权限。
+                    <strong className="font-semibold">
+                      {metrics.staticMode
+                        ? 'HTTPS + WebRTC P2P 在线模式'
+                        : 'HTTPS 安全连接已就绪'}
+                    </strong>{' '}
+                    — iOS 13+ Safari 与 Android Chrome 可直接请求陀螺仪权限。
+                    {metrics.staticMode
+                      ? '推荐手机与电脑连入同一 WiFi / 热点以获得最低 P2P 延迟。'
+                      : ''}
                   </span>
                 </div>
               ) : (
@@ -382,16 +422,24 @@ export const PairingModal: React.FC<PairingModalProps> = ({
                     <span className="text-sm font-bold text-white">
                       {isPaired
                         ? `已连接：${metrics.peerLabel || '移动方向盘'}`
-                        : metrics.status === 'reconnecting'
-                          ? '信令重连中…'
-                          : '等待手机扫码连接…'}
+                        : metrics.staticMode
+                          ? metrics.signalingReady
+                            ? 'WebRTC P2P 就绪 · 等待手机扫码…'
+                            : '正在连接 WebRTC 信令…'
+                          : metrics.status === 'reconnecting'
+                            ? '信令重连中…'
+                            : '等待手机扫码连接…'}
                     </span>
                   </div>
                   {isPaired && (
                     <div className="flex items-center gap-2 text-xs font-mono">
                       <span className="inline-flex items-center gap-1 rounded-md bg-white/8 px-2 py-0.5 text-[11px] text-sky-300">
                         <Zap className="h-3 w-3" />
-                        {metrics.transport === 'webrtc-udp' ? 'WebRTC UDP' : 'WebSocket'}
+                        {metrics.transport === 'webrtc-udp'
+                          ? 'WebRTC UDP'
+                          : metrics.transport === 'local-sim'
+                            ? '本机模拟'
+                            : 'WebSocket'}
                       </span>
                       <span className={`font-bold ${getLatencyColorClass(metrics.rttMs)}`}>
                         {metrics.rttMs !== null ? `${metrics.rttMs} ms` : '-- ms'}
@@ -455,16 +503,23 @@ export const PairingModal: React.FC<PairingModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="mt-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs text-slate-400">
-                    <span>手边没有手机？可在本机弹出一个横屏模拟控制端，完整测试双端配对与协议回传。</span>
-                    <button
-                      onClick={handleOpenSimulator}
-                      className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/35 px-3 py-2 text-xs font-semibold text-sky-200 transition"
-                    >
-                      <Smartphone className="h-3.5 w-3.5" />
-                      <span>打开模拟手机端</span>
-                      <ExternalLink className="h-3 w-3 opacity-75" />
-                    </button>
+                  <div className="mt-3 space-y-2">
+                    {metrics.errorMessage && (
+                      <div className="rounded-lg bg-amber-500/12 border border-amber-400/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+                        {metrics.errorMessage}
+                      </div>
+                    )}
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs text-slate-400">
+                      <span>手边没有手机？可在本机弹出一个横屏模拟控制端，完整测试双端配对与协议回传。</span>
+                      <button
+                        onClick={handleOpenSimulator}
+                        className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/35 px-3 py-2 text-xs font-semibold text-sky-200 transition cursor-pointer"
+                      >
+                        <Smartphone className="h-3.5 w-3.5" />
+                        <span>打开模拟手机端</span>
+                        <ExternalLink className="h-3 w-3 opacity-75" />
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

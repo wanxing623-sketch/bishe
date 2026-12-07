@@ -6,6 +6,15 @@
 
 ---
 
+## 在线体验（GitHub Pages）
+
+- **显示端主机（PC / 平板打开）**：https://wanxing623-sketch.github.io/bishe/
+- **控制端方向盘（手机扫码或直接打开输入 4 位房间码）**：https://wanxing623-sketch.github.io/bishe/?mode=controller
+
+> GitHub Pages 版本通过 `.github/workflows/pages.yml` 自动部署，自带受信任 **HTTPS**（iOS 13+ / Android 可直接授权陀螺仪），并自动切换为 **WebRTC P2P (`PeerJS`)** 静态直连模式（同机弹窗模拟器自动走 `< 1ms` 的 `BroadcastChannel`）。建议手机与电脑连入**同一 WiFi / 热点**以获得最低 P2P 延迟；若需纯离线局域网 WebSocket 服务，仍可按下方说明运行 `npm run start:https`。
+
+---
+
 ## 一、系统架构（方案 A）
 
 ```text

@@ -3,9 +3,14 @@ import { ControllerPage } from './pages/ControllerPage';
 import { HostDisplayPage } from './pages/HostDisplayPage';
 
 function resolveRoute(): 'host' | 'controller' {
-  const path = window.location.pathname.toLowerCase();
+  const path = window.location.pathname.toLowerCase().replace(/\/+$/, '');
   const params = new URLSearchParams(window.location.search);
-  if (path.startsWith('/controller') || path.startsWith('/pad') || params.get('mode') === 'controller') {
+  if (
+    path.endsWith('/controller') ||
+    path.includes('/controller/') ||
+    path.endsWith('/pad') ||
+    params.get('mode') === 'controller'
+  ) {
     return 'controller';
   }
   return 'host';

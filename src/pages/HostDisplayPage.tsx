@@ -30,6 +30,7 @@ import { RaceScene, type CameraMode } from '../game/raceScene';
 import { buildCoastalTrack } from '../game/track';
 import { VehiclePhysics, type RacePhase } from '../game/vehiclePhysics';
 import { LinkClient, type LinkMetrics } from '../net/linkClient';
+import { isStaticP2pMode } from '../net/runtimeMode';
 import { formatLapTime, getLatencyColorClass } from '../utils/format';
 
 interface HudSnapshot {
@@ -70,6 +71,8 @@ const INITIAL_METRICS: LinkMetrics = {
   status: 'connecting',
   room: '',
   transport: 'ws',
+  staticMode: false,
+  signalingReady: false,
   rttMs: null,
   rttHistory: [],
   packetsPerSec: 0,
@@ -209,8 +212,9 @@ export const HostDisplayPage: React.FC = () => {
     showToast('已生成新的房间配对码', 'sky');
   }, [showToast]);
 
-  // Fetch LAN interface metadata from embedded Node server
+  // Fetch LAN interface metadata from embedded Node server (skipped on static GitHub Pages)
   useEffect(() => {
+    if (isStaticP2pMode()) return;
     let active = true;
     fetch('/api/server-info')
       .then((r) => (r.ok ? r.json() : null))

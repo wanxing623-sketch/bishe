@@ -9,7 +9,7 @@ export type TelemetryEvent =
   | 'countdown'
   | 'offtrack';
 
-export type TransportMode = 'ws' | 'webrtc-udp';
+export type TransportMode = 'ws' | 'webrtc-udp' | 'local-sim';
 
 export type SensorSource =
   | 'rotation-vector'
