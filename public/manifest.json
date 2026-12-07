@@ -1,0 +1,17 @@
+{
+  "name": "APEX LINK 体感方向盘",
+  "short_name": "APEX LINK",
+  "description": "WiFi 局域网双端体感赛车与手机陀螺仪方向盘",
+  "start_url": "/controller",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

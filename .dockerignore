@@ -1,0 +1,14 @@
+node_modules
+dist
+.git
+.github
+.certs
+.vite
+coverage
+*.log
+.env
+.env.*
+.DS_Store
+tests
+vitest.config.ts
+README.md
