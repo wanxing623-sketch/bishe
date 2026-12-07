@@ -175,15 +175,23 @@ export class RaceAudioEngine {
     this.screechGain?.gain.setTargetAtTime(screech, t, 0.05);
     this.screechFilter?.frequency.setTargetAtTime(1250 + params.slipRatio * 550, t, 0.06);
 
-    // Curb / grass rumble
-    const spdFactor = clamp(params.speedKmh / 100, 0, 1.4);
+    // Curb / grass / high-speed asphalt texture / ABS pedal rumble
+    const spdFactor = clamp(params.speedKmh / 100, 0, 1.5);
+    const roadVib =
+      params.active && params.surface === 'asphalt' && params.speedKmh > 60
+        ? clamp(((params.speedKmh - 60) / 180) * 0.026, 0, 0.026)
+        : 0;
     const rumbleLevel =
       params.active && params.speedKmh > 10 && params.surface !== 'asphalt'
-        ? (params.surface === 'curb' ? 0.14 : 0.08) * Math.min(1, spdFactor)
-        : 0;
+        ? (params.surface === 'curb' ? 0.15 : 0.09) * Math.min(1.1, spdFactor)
+        : roadVib;
     this.rumbleGain?.gain.setTargetAtTime(rumbleLevel, t, 0.035);
     this.rumbleOsc?.frequency.setTargetAtTime(
-      params.surface === 'curb' ? 28 + spdFactor * 36 : 19 + spdFactor * 18,
+      params.surface === 'curb'
+        ? 28 + spdFactor * 38
+        : params.surface === 'runoff'
+          ? 19 + spdFactor * 18
+          : 44 + spdFactor * 28,
       t,
       0.04
     );
@@ -227,6 +235,17 @@ export class RaceAudioEngine {
       this.playTone(659.3, 0.12, 0.2, 'triangle', 0.11);
       this.playTone(784.0, 0.14, 0.2, 'triangle', 0.22);
       this.playTone(1046.5, 0.36, 0.22, 'triangle', 0.34);
+    } else if (event === 'abs') {
+      this.playTone(95, 0.032, 0.09 * clamp(intensity, 0.3, 1), 'sawtooth', 0);
+    } else if (event === 'rollback') {
+      this.playTone(320, 0.09, 0.16, 'square', 0);
+      this.playTone(260, 0.12, 0.16, 'square', 0.1);
+    } else if (event === 'penalty') {
+      this.playTone(280, 0.12, 0.2, 'sawtooth', 0);
+      this.playTone(210, 0.22, 0.2, 'sawtooth', 0.13);
+    } else if (event === 'pass') {
+      this.playTone(659.3, 0.09, 0.18, 'sine', 0);
+      this.playTone(987.8, 0.18, 0.18, 'sine', 0.09);
     }
   }
 

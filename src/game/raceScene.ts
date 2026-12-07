@@ -1,8 +1,43 @@
 import * as THREE from 'three';
 import { clamp } from '@shared/protocol';
 import type { AiCarState } from './aiRacers';
-import type { TrackDefinition, TrackTheme } from './track';
+import type { TrafficLightPhase } from './drivingExam';
+import { getExamZoneMarkers } from './drivingExam';
+import { sampleTrackAtS, type TrackDefinition, type TrackTheme } from './track';
 import type { VehicleState } from './vehiclePhysics';
+
+function createSignBannerTexture(
+  title: string,
+  subtitle: string,
+  bg: string,
+  accent: string
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 504, 120);
+  ctx.fillStyle = accent;
+  ctx.fillRect(4, 4, 16, 120);
+  ctx.fillRect(492, 4, 16, 120);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 42px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, 256, subtitle ? 50 : 64);
+  if (subtitle) {
+    ctx.fillStyle = accent;
+    ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
+    ctx.fillText(subtitle, 256, 94);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 export type CameraMode = 'cockpit' | 'hood' | 'chase';
 
@@ -547,6 +582,14 @@ export class RaceScene {
   private readonly headlightLight: THREE.SpotLight;
 
   private gantryLightMats: THREE.MeshStandardMaterial[] = [];
+  private trafficLightMats: Array<{
+    red: THREE.MeshStandardMaterial;
+    yellow: THREE.MeshStandardMaterial;
+    green: THREE.MeshStandardMaterial;
+  }> = [];
+  private rainLines: THREE.LineSegments | null = null;
+  private rainVelY = 24;
+  private rainBasePos: Float32Array | null = null;
   private readonly dashCanvas: HTMLCanvasElement;
   private readonly dashCtx: CanvasRenderingContext2D;
   private readonly dashTexture: THREE.CanvasTexture;
@@ -648,6 +691,9 @@ export class RaceScene {
   public loadTrack(track: TrackDefinition): void {
     this.track = track;
     this.gantryLightMats = [];
+    this.trafficLightMats = [];
+    this.rainLines = null;
+    this.rainBasePos = null;
     this.chaseInitialized = false;
 
     // Clear previous world geometry & textures cleanly
@@ -680,14 +726,78 @@ export class RaceScene {
     this.sunLight.color.set(theme.sunLightColor);
     this.sunLight.intensity = theme.sunLightIntensity;
 
-    // Activate car forward headlight beams on night maps!
-    this.headlightLight.intensity = theme.isNight ? 36 : 0;
+    // Activate car forward headlight beams on night maps & rainy fog safety exams!
+    this.headlightLight.intensity = theme.isNight ? 36 : theme.hasRain ? 18 : 0;
 
     this.skyDome = createSkyDome(theme);
     this.scene.add(this.skyDome);
 
     this.buildTrackMeshes();
     this.buildScenery();
+    if (track.category === 'exam') {
+      this.buildExamProps();
+    }
+    if (theme.hasRain) {
+      this.buildRainEffect();
+    }
+  }
+
+  /** Smooth scenic aerial preview camera used behind the Home Lobby map selector! */
+  public renderPreview(nowMs: number): void {
+    if (this.disposed) return;
+    const tSec = nowMs * 0.001;
+    const b = this.track.bounds;
+    const cx = (b.minX + b.maxX) * 0.5;
+    const cz = (b.minZ + b.maxZ) * 0.5;
+    const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+    const orbitDist = Math.min(265, Math.max(105, span * 0.52));
+    const angle = tSec * 0.14 + 0.65;
+
+    const camX = cx + Math.cos(angle) * orbitDist;
+    const camZ = cz + Math.sin(angle) * orbitDist;
+    const camY = this.track.maxY + Math.max(42, span * 0.16) + Math.sin(tSec * 0.35) * 7;
+
+    this.cockpitGroup.visible = false;
+    this.camera.fov = 52;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(cx + Math.sin(angle * 0.7) * 18, (this.track.minY + this.track.maxY) * 0.45, cz);
+
+    // Subtle rain animation on Subject 4 preview too
+    this.updateRain(1 / 60, camX, camY, camZ);
+    // Cycle traffic lights smoothly during preview on Subject 3
+    if (this.trafficLightMats.length > 0) {
+      const cyc = tSec % 9;
+      this.applyTrafficLightColor(cyc < 4 ? 'green' : cyc < 5.2 ? 'yellow' : 'red');
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private applyTrafficLightColor(color: TrafficLightPhase): void {
+    for (const m of this.trafficLightMats) {
+      m.red.emissiveIntensity = color === 'red' ? 4.2 : 0.12;
+      m.yellow.emissiveIntensity = color === 'yellow' ? 4.2 : 0.12;
+      m.green.emissiveIntensity = color === 'green' ? 4.2 : 0.12;
+    }
+  }
+
+  private updateRain(dt: number, cx: number, cy: number, cz: number): void {
+    if (!this.rainLines || !this.rainBasePos) return;
+    this.rainLines.position.set(cx, cy, cz);
+    const attr = this.rainLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const dropLen = 1.65;
+    const windX = 0.25;
+    for (let i = 0; i < arr.length; i += 6) {
+      let y = arr[i + 1] - this.rainVelY * dt;
+      if (y < -14) y += 34;
+      arr[i + 1] = y;
+      arr[i + 4] = y - dropLen;
+      arr[i + 3] = arr[i] + windX;
+    }
+    attr.needsUpdate = true;
   }
 
   public getCameraMode(): CameraMode {
@@ -722,12 +832,18 @@ export class RaceScene {
     brakeInput: number,
     nowMs: number,
     aiCars: AiCarState[] = [],
-    throttleInput = 0
+    throttleInput = 0,
+    trafficLightColor?: TrafficLightPhase
   ): void {
     if (this.disposed) return;
+    this.cockpitGroup.visible = this.cameraMode === 'cockpit';
     const dt =
       this.lastRenderMs > 0 ? clamp((nowMs - this.lastRenderMs) / 1000, 0.001, 0.05) : 1 / 60;
     this.lastRenderMs = nowMs;
+
+    if (trafficLightColor && this.trafficLightMats.length > 0) {
+      this.applyTrafficLightColor(trafficLightColor);
+    }
 
     // Move car to world pose (forward = +Z inside carRoot when rotation.y = heading)
     this.carRoot.position.set(state.x, state.y + state.suspensionBump, state.z);
@@ -822,9 +938,10 @@ export class RaceScene {
     // =========================================================================
     const speedFrac = clamp(state.speedKmh / 235, 0, 1);
     const fovBoost = state.slipstream * 3.8 + state.shiftKick * 1.4;
+    const absJitter = state.absActive ? Math.sin(nowMs * 0.095) * 0.012 : 0;
     const shakeMag = state.cameraShake * 0.095;
-    const shakeX = (Math.sin(nowMs * 0.075) + Math.cos(nowMs * 0.13)) * 0.5 * shakeMag;
-    const shakeY = Math.cos(nowMs * 0.095) * shakeMag;
+    const shakeX = (Math.sin(nowMs * 0.075) + Math.cos(nowMs * 0.13)) * 0.5 * shakeMag + absJitter * 0.5;
+    const shakeY = Math.cos(nowMs * 0.095) * shakeMag + absJitter;
 
     // Smooth cornering apex look-ahead
     const targetLookLead = clamp(state.steerVisual * 0.95 + state.driftAngleRad * 2.2, -1.6, 1.6);
@@ -835,11 +952,13 @@ export class RaceScene {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-dt * 8));
       this.camera.updateProjectionMatrix();
 
-      // Slight driver head lateral G-sway + dynamic brake/accel eye shift
+      // Authentic driver head G-force inertia (pushed back on accel, pulled forward under braking, leaning laterally in turns)
+      const headLatG = clamp(-state.gLat * 0.032, -0.055, 0.055);
+      const headLongG = clamp(-state.gLong * 0.034, -0.052, 0.048);
       const localEye = new THREE.Vector3(
-        -this.cockpitLookLag * 0.055 + shakeX,
-        1.145 + shakeY * 0.65 - state.pitchRad * 0.38,
-        -0.18 - state.shiftKick * 0.028 + clamp(state.pitchRad * 0.6, -0.04, 0.03)
+        -this.cockpitLookLag * 0.052 + headLatG + shakeX,
+        1.145 + shakeY * 0.65 - state.pitchRad * 0.4 + state.suspensionHeave * 0.35,
+        -0.18 - state.shiftKick * 0.03 + headLongG
       );
       const localLook = new THREE.Vector3(
         -this.cockpitLookLag * 1.85,
@@ -921,6 +1040,9 @@ export class RaceScene {
       this.camera.lookAt(this.chaseLook);
       this.camera.rotateZ(-state.rollRad * 0.28);
     }
+
+    // Animate 3D falling rain streaks around the active camera on rainy safety-exam maps
+    this.updateRain(dt, this.camera.position.x, this.camera.position.y, this.camera.position.z);
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -1240,7 +1362,14 @@ export class RaceScene {
 
     ctx.fillStyle = state.slipstream > 0.25 ? '#38bdf8' : '#94a3b8';
     ctx.font = '700 20px system-ui, sans-serif';
-    ctx.fillText(state.slipstream > 0.25 ? 'SLIPSTREAM' : 'KM/H', 190, 162);
+    const subLabel = state.absActive
+      ? 'ABS PULSE'
+      : state.slipstream > 0.25
+        ? 'SLIPSTREAM'
+        : Math.abs(state.slopePct ?? 0) >= 2.8
+          ? `SLOPE ${(state.slopePct ?? 0) > 0 ? '+' : ''}${(state.slopePct ?? 0).toFixed(1)}%`
+          : 'KM/H';
+    ctx.fillText(subLabel, 190, 162);
 
     ctx.fillStyle = state.gear === 'R' ? '#991b1b' : this.track.theme.bannerAccent;
     ctx.fillRect(344, 62, 124, 102);
@@ -1362,15 +1491,37 @@ export class RaceScene {
     rightRunoff.receiveShadow = true;
     this.worldGroup.add(leftRunoff, rightRunoff);
 
-    // Outer sloped embankment skirts
+    // Outer sloped embankment skirts (deep enough for 32m Alpine passes & Neon elevated highways!)
     const skirtMat = new THREE.MeshStandardMaterial({
       color: theme.skirtColor,
       roughness: 0.96,
     });
     this.worldGroup.add(
-      new THREE.Mesh(buildRibbonGeometry(t, -bw - 26, -bw - 1.2, -18, 0.01, 20), skirtMat),
-      new THREE.Mesh(buildRibbonGeometry(t, bw + 1.2, bw + 26, 0.01, -18, 20), skirtMat)
+      new THREE.Mesh(buildRibbonGeometry(t, -bw - 34, -bw - 1.2, -44, 0.01, 20), skirtMat),
+      new THREE.Mesh(buildRibbonGeometry(t, bw + 1.2, bw + 34, 0.01, -44, 20), skirtMat)
     );
+
+    // Concrete viaduct bridge piers under high elevated hill/overpass sections (y > 7.5m)
+    const pierMat = new THREE.MeshStandardMaterial({
+      color: theme.isNight ? '#1e293b' : '#94a3b8',
+      roughness: 0.82,
+      metalness: 0.12,
+    });
+    const pierSpacing = 38;
+    for (let s = 20; s < t.totalLength - 20; s += pierSpacing) {
+      const sp = sampleTrackAtS(t, s);
+      if (sp.y > 7.2) {
+        const pierH = sp.y + 8;
+        const pierGeo = new THREE.BoxGeometry(2.4, pierH, 2.8);
+        for (const side of [-1, 1]) {
+          const lat = side * (t.halfRoadWidth * 0.72);
+          const pier = new THREE.Mesh(pierGeo, pierMat);
+          pier.position.set(sp.x + sp.rx * lat, sp.y - pierH * 0.5 - 0.15, sp.z + sp.rz * lat);
+          pier.rotation.y = sp.heading;
+          this.worldGroup.add(pier);
+        }
+      }
+    }
 
     // Continuous guardrails + glowing top accent ribbon on night map
     const railMat = new THREE.MeshStandardMaterial({
@@ -1640,8 +1791,8 @@ export class RaceScene {
       return (seed - 1) / 2147483646;
     };
 
-    // 3. Main straight grandstands (Coastal & Desert & Neon)
-    if (t.id !== 'alpine') {
+    // 3. Main straight grandstands (Coastal & Desert & Neon — skip for Alpine & Driving Exams)
+    if (t.id !== 'alpine' && t.category !== 'exam') {
       const standMat = new THREE.MeshStandardMaterial({
         color: theme.isNight ? '#1e293b' : '#e2e8f0',
         roughness: 0.7,
@@ -2220,7 +2371,379 @@ export class RaceScene {
       surface: 'asphalt',
       slipstream: 0,
       slipRatio: 0,
+      slopePct: 0,
+      absActive: false,
     } as VehicleState);
+  }
+
+  /**
+   * Builds rich 3D Chinese driving-license exam scenery for 科目二 / 科目三 / 科目四:
+   * - Painted parking bays, yellow hill stop lines, zebra crosswalks
+   * - Orange-white traffic cones (桩桶)
+   * - Overhead Chinese exam station banners (中文龙门牌)
+   * - Dynamic Red / Yellow / Green 3D traffic light gantries (科目三)
+   * - Glowing cyan scenario quiz arches (科目四)
+   * - Driving school hall / urban bus shelter props
+   */
+  private buildExamProps(): void {
+    const t = this.track;
+    const markers = getExamZoneMarkers(t.id);
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      metalness: 0.45,
+      roughness: 0.45,
+    });
+    const coneOrangeMat = new THREE.MeshStandardMaterial({
+      color: '#f97316',
+      emissive: '#9a3412',
+      emissiveIntensity: 0.18,
+      roughness: 0.45,
+    });
+    const coneWhiteMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.35,
+    });
+    const coneGeo = new THREE.ConeGeometry(0.24, 0.72, 10);
+    const coneBandGeo = new THREE.CylinderGeometry(0.11, 0.15, 0.16, 10);
+
+    const addCone = (x: number, y: number, z: number) => {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(coneGeo, coneOrangeMat);
+      body.position.y = 0.36;
+      const band = new THREE.Mesh(coneBandGeo, coneWhiteMat);
+      band.position.y = 0.44;
+      g.add(body, band);
+      g.position.set(x, y, z);
+      this.worldGroup.add(g);
+    };
+
+    const addGantrySign = (
+      sPos: number,
+      title: string,
+      subtitle: string,
+      bg: string,
+      accent: string,
+      height = 6.4
+    ) => {
+      const sp = sampleTrackAtS(t, sPos);
+      const halfSpan = t.halfRoadWidth + 1.8;
+      const g = new THREE.Group();
+      g.position.set(sp.x, sp.y, sp.z);
+      g.rotation.y = sp.heading;
+
+      const poleGeo = new THREE.CylinderGeometry(0.22, 0.28, height, 8);
+      for (const side of [-1, 1]) {
+        const pole = new THREE.Mesh(poleGeo, poleMat);
+        pole.position.set(side * halfSpan, height * 0.5, 0);
+        g.add(pole);
+      }
+      const beam = new THREE.Mesh(
+        new THREE.BoxGeometry(halfSpan * 2 + 0.6, 0.35, 0.35),
+        poleMat
+      );
+      beam.position.set(0, height - 0.15, 0);
+      g.add(beam);
+
+      const tex = createSignBannerTexture(title, subtitle, bg, accent);
+      this.worldTextures.push(tex);
+      const signMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: '#ffffff',
+        emissiveIntensity: t.theme.hasRain ? 0.55 : 0.22,
+        roughness: 0.4,
+        side: THREE.DoubleSide,
+      });
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(10.8, halfSpan * 1.4), 2.3), signMat);
+      sign.position.set(0, height - 0.15, -0.22);
+      sign.rotation.y = Math.PI;
+      g.add(sign);
+      const signBack = sign.clone();
+      signBack.position.z = 0.22;
+      signBack.rotation.y = 0;
+      g.add(signBack);
+      this.worldGroup.add(g);
+    };
+
+    const addRoadStripe = (
+      sPos: number,
+      latCenter: number,
+      width: number,
+      length: number,
+      color: string,
+      yLift = 0.055
+    ) => {
+      const sp = sampleTrackAtS(t, sPos);
+      const mat = new THREE.MeshStandardMaterial({
+        color,
+        emissive: color,
+        emissiveIntensity: t.theme.hasRain ? 0.35 : 0.08,
+        roughness: 0.6,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, length), mat);
+      mesh.position.set(sp.x + sp.rx * latCenter, sp.y + yLift, sp.z + sp.rz * latCenter);
+      mesh.rotation.order = 'YXZ';
+      mesh.rotation.y = sp.heading;
+      mesh.rotation.x = -Math.PI / 2 - Math.atan(sp.slope);
+      this.worldGroup.add(mesh);
+    };
+
+    const addParkingBox = (sCenter: number, latCenter: number, boxW: number, boxL: number, color: string) => {
+      const border = 0.24;
+      addRoadStripe(sCenter - boxL * 0.5, latCenter, boxW, border, color);
+      addRoadStripe(sCenter + boxL * 0.5, latCenter, boxW, border, color);
+      addRoadStripe(sCenter, latCenter - boxW * 0.5, border, boxL, color);
+      addRoadStripe(sCenter, latCenter + boxW * 0.5, border, boxL, color);
+      const corners: Array<[number, number]> = [
+        [sCenter - boxL * 0.5, latCenter - boxW * 0.5],
+        [sCenter - boxL * 0.5, latCenter + boxW * 0.5],
+        [sCenter + boxL * 0.5, latCenter - boxW * 0.5],
+        [sCenter + boxL * 0.5, latCenter + boxW * 0.5],
+      ];
+      for (const [cs, cl] of corners) {
+        const sp = sampleTrackAtS(t, cs);
+        addCone(sp.x + sp.rx * cl, sp.y, sp.z + sp.rz * cl);
+      }
+    };
+
+    const addZebraCrosswalk = (sPos: number) => {
+      const span = t.halfRoadWidth - 0.8;
+      for (let lat = -span; lat <= span; lat += 1.45) {
+        addRoadStripe(sPos, lat, 0.72, 4.2, '#f8fafc', 0.06);
+      }
+      // Solid stop line 4m ahead of crosswalk
+      addRoadStripe(sPos - 4.5, 0, t.halfRoadWidth * 1.9, 0.42, '#f8fafc', 0.065);
+    };
+
+    // Build props per exam zone marker using exact progressStart..progressEnd along track
+    for (let idx = 0; idx < markers.length; idx++) {
+      const m = markers[idx];
+      const sStart = m.progressStart * t.totalLength;
+      const sEnd = m.progressEnd * t.totalLength;
+      const sMid = ((m.progressStart + m.progressEnd) * 0.5) * t.totalLength;
+      const zoneLen = Math.max(12, sEnd - sStart);
+      const sideSign = m.side ?? 1;
+
+      if (m.kind === 'parking-bay') {
+        addGantrySign(sStart - 10, `科目二 · ${m.label}`, '挂R挡入黄框停稳', '#064e3b', m.color, 6.2);
+        addParkingBox(sMid, sideSign * (t.halfRoadWidth * 0.34), 3.9, Math.min(16, zoneLen * 0.65), m.color);
+        addRoadStripe(sEnd, 0, t.halfRoadWidth * 1.6, 0.35, m.color);
+      } else if (m.kind === 'side-park') {
+        addGantrySign(sStart - 10, `科目二 · ${m.label}`, '靠右侧蓝框停稳', '#064e3b', m.color, 6.2);
+        addParkingBox(sMid, sideSign * (t.halfRoadWidth * 0.44), 3.4, Math.min(16, zoneLen * 0.65), m.color);
+      } else if (m.kind === 'hill-stop') {
+        addGantrySign(sStart - 10, `科目二 · ${m.label}`, '定点停稳 · 防后溜 10%坡', '#064e3b', m.color, 6.2);
+        addRoadStripe(sMid, 0, t.halfRoadWidth * 1.85, 0.65, '#facc15', 0.08);
+        addRoadStripe(sMid - 2.6, 0, t.halfRoadWidth * 1.85, 0.25, '#fb923c', 0.075);
+        addRoadStripe(sMid + 2.6, 0, t.halfRoadWidth * 1.85, 0.25, '#fb923c', 0.075);
+        const sp = sampleTrackAtS(t, sMid);
+        const sightPole = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.08, 0.08, 3.2, 8),
+          new THREE.MeshStandardMaterial({ color: '#f97316', emissive: '#c2410c', emissiveIntensity: 0.3 })
+        );
+        sightPole.position.set(
+          sp.x + sp.rx * (t.halfRoadWidth + 0.5),
+          sp.y + 1.6,
+          sp.z + sp.rz * (t.halfRoadWidth + 0.5)
+        );
+        this.worldGroup.add(sightPole);
+      } else if (m.kind === 'right-angle' || m.kind === 's-curve') {
+        const sub = m.kind === 'right-angle' ? '慢速勿压边线' : '贴中线顺畅通过';
+        addGantrySign(sStart - 10, `科目二 · ${m.label}`, sub, '#064e3b', m.color, 6.2);
+        for (let s = sStart; s <= sEnd; s += 8.5) {
+          const sp = sampleTrackAtS(t, s);
+          for (const side of [-1, 1]) {
+            const lat = side * (t.halfRoadWidth - 0.55);
+            addCone(sp.x + sp.rx * lat, sp.y, sp.z + sp.rz * lat);
+          }
+        }
+      } else if (m.kind === 'traffic-light') {
+        // Dynamic 3D Red / Yellow / Green Traffic Light Gantry!
+        addZebraCrosswalk(sMid + 4);
+        const sp = sampleTrackAtS(t, sMid);
+        const halfSpan = t.halfRoadWidth + 1.8;
+        const g = new THREE.Group();
+        g.position.set(sp.x, sp.y, sp.z);
+        g.rotation.y = sp.heading;
+
+        const poleGeo = new THREE.CylinderGeometry(0.24, 0.3, 7.6, 8);
+        for (const side of [-1, 1]) {
+          const pole = new THREE.Mesh(poleGeo, poleMat);
+          pole.position.set(side * halfSpan, 3.8, 0);
+          g.add(pole);
+        }
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 0.6, 0.4, 0.4), poleMat);
+        beam.position.set(0, 7.3, 0);
+        g.add(beam);
+
+        const boxMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.5 });
+        const redMat = new THREE.MeshStandardMaterial({
+          color: '#ef4444',
+          emissive: '#ef4444',
+          emissiveIntensity: 0.15,
+        });
+        const yellowMat = new THREE.MeshStandardMaterial({
+          color: '#facc15',
+          emissive: '#facc15',
+          emissiveIntensity: 0.15,
+        });
+        const greenMat = new THREE.MeshStandardMaterial({
+          color: '#22c55e',
+          emissive: '#22c55e',
+          emissiveIntensity: 4.0,
+        });
+        this.trafficLightMats.push({ red: redMat, yellow: yellowMat, green: greenMat });
+
+        const bulbGeo = new THREE.CircleGeometry(0.46, 16);
+        for (const xOff of [-3.2, 3.2]) {
+          const housing = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.35, 0.7), boxMat);
+          housing.position.set(xOff, 7.1, 0);
+          g.add(housing);
+
+          const configs: Array<[number, THREE.MeshStandardMaterial]> = [
+            [-1.15, redMat],
+            [0, yellowMat],
+            [1.15, greenMat],
+          ];
+          for (const [bx, bMat] of configs) {
+            const frontBulb = new THREE.Mesh(bulbGeo, bMat);
+            frontBulb.position.set(xOff + bx, 7.1, -0.37);
+            frontBulb.rotation.y = Math.PI;
+            g.add(frontBulb);
+          }
+        }
+        this.worldGroup.add(g);
+      } else if (m.kind === 'school' || m.kind === 'crosswalk' || m.kind === 'bus-stop') {
+        addZebraCrosswalk(sMid);
+        const lim = m.speedLimit ?? 30;
+        addGantrySign(sStart - 14, m.label, `减速慢行 · 礼让行人 ≤ ${lim} KM/H`, '#1e3a8a', '#facc15', 6.4);
+        if (m.kind === 'bus-stop') {
+          const sp = sampleTrackAtS(t, sMid);
+          const shelter = new THREE.Group();
+          shelter.position.set(
+            sp.x + sp.rx * (t.halfRoadWidth + 3.8),
+            sp.y,
+            sp.z + sp.rz * (t.halfRoadWidth + 3.8)
+          );
+          shelter.rotation.y = sp.heading;
+          const back = new THREE.Mesh(
+            new THREE.BoxGeometry(0.25, 2.8, 6.8),
+            new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.4 })
+          );
+          back.position.y = 1.4;
+          const roof = new THREE.Mesh(
+            new THREE.BoxGeometry(2.4, 0.25, 7.4),
+            new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.5 })
+          );
+          roof.position.set(-0.9, 2.85, 0);
+          shelter.add(back, roof);
+          this.worldGroup.add(shelter);
+        }
+      } else if (m.kind === 'pull-over') {
+        addParkingBox(sMid, sideSign * (t.halfRoadWidth - 2.3), 3.2, Math.min(20, zoneLen * 0.7), '#10b981');
+        addGantrySign(sStart - 12, m.label, '靠右侧绿框停稳完成考试', '#065f46', '#34d399', 6.4);
+      } else if (m.kind === 'quiz-gate') {
+        // Glowing cyan/amber safety scenario arch for Subject 4!
+        addGantrySign(sMid, `安全文明 · ${m.label}`, '通过龙门触发情景答题', '#0f172a', '#22d3ee', 6.6);
+        const sp = sampleTrackAtS(t, sMid);
+        const archMat = new THREE.MeshStandardMaterial({
+          color: '#22d3ee',
+          emissive: '#06b6d4',
+          emissiveIntensity: 1.6,
+          roughness: 0.25,
+        });
+        const strip = new THREE.Mesh(
+          new THREE.PlaneGeometry(t.halfRoadWidth * 1.9, 0.85),
+          archMat
+        );
+        strip.position.set(sp.x, sp.y + 0.07, sp.z);
+        strip.rotation.order = 'YXZ';
+        strip.rotation.y = sp.heading;
+        strip.rotation.x = -Math.PI / 2 - Math.atan(sp.slope);
+        this.worldGroup.add(strip);
+      } else if (m.kind === 'straight' || m.kind === 'gear-shift') {
+        const sub =
+          m.kind === 'gear-shift'
+            ? '请提速至 ≥ 40 KM/H 完成加减挡'
+            : '保持方向盘平稳 · 勿偏离车道';
+        addGantrySign(sStart - 12, m.label, sub, '#1e293b', m.color, 6.2);
+      }
+    }
+
+    // Driving school hall building beside start line on Subject 2
+    if (t.id === 'kemu2') {
+      const sp0 = sampleTrackAtS(t, 0);
+      const hall = new THREE.Group();
+      hall.position.set(
+        sp0.x - sp0.rx * (t.halfRoadWidth + 16),
+        sp0.y,
+        sp0.z - sp0.rz * (t.halfRoadWidth + 16)
+      );
+      hall.rotation.y = sp0.heading;
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(11, 7.5, 24),
+        new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.72 })
+      );
+      body.position.y = 3.75;
+      const roof = new THREE.Mesh(
+        new THREE.BoxGeometry(12.2, 1.0, 25.2),
+        new THREE.MeshStandardMaterial({ color: '#059669', roughness: 0.5 })
+      );
+      roof.position.y = 7.9;
+      hall.add(body, roof);
+      this.worldGroup.add(hall);
+    }
+
+    // Daytime urban apartments alongside Subject 3 arterial road
+    if (t.id === 'kemu3') {
+      const bColors = ['#e2e8f0', '#cbd5e1', '#dbeafe', '#fef3c7'];
+      for (let i = 0; i < 18; i++) {
+        const sPos = (i + 0.5) * (t.totalLength / 18);
+        const sp = sampleTrackAtS(t, sPos);
+        const side = i % 2 === 0 ? -1 : 1;
+        const dist = t.halfRoadWidth + 24 + (i % 3) * 7;
+        const h = 14 + (i % 5) * 6;
+        const bldg = new THREE.Mesh(
+          new THREE.BoxGeometry(12, h, 14),
+          new THREE.MeshStandardMaterial({ color: bColors[i % bColors.length], roughness: 0.78 })
+        );
+        bldg.position.set(sp.x + sp.rx * side * dist, sp.y + h * 0.5 - 2, sp.z + sp.rz * side * dist);
+        bldg.rotation.y = sp.heading;
+        this.worldGroup.add(bldg);
+      }
+    }
+  }
+
+  /** Lightweight 3D falling rain streak particle buffer for rainy Subject 4 road safety exam. */
+  private buildRainEffect(): void {
+    const dropCount = 460;
+    const positions = new Float32Array(dropCount * 6);
+    for (let i = 0; i < dropCount; i++) {
+      const x = (Math.random() - 0.5) * 66;
+      const y = Math.random() * 34 - 14;
+      const z = (Math.random() - 0.5) * 66;
+      const k = i * 6;
+      positions[k] = x;
+      positions[k + 1] = y;
+      positions[k + 2] = z;
+      positions[k + 3] = x + 0.25;
+      positions[k + 4] = y - 1.65;
+      positions[k + 5] = z;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: '#cbd5e1',
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.frustumCulled = false;
+    this.rainBasePos = positions;
+    this.rainLines = lines;
+    this.worldGroup.add(lines);
   }
 
   public dispose(): void {

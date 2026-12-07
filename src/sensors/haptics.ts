@@ -10,6 +10,8 @@ class HapticsEngine {
   private audioCtx: AudioContext | null = null;
   private enabled = true;
   private lastCurbMs = 0;
+  private lastAbsMs = 0;
+  private lastRollbackMs = 0;
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -99,6 +101,33 @@ class HapticsEngine {
         this.playThump(523, 0.08, 0.07);
         window.setTimeout(() => this.playThump(659, 0.08, 0.07), 85);
         window.setTimeout(() => this.playThump(784, 0.14, 0.08), 170);
+        break;
+      }
+      case 'abs': {
+        if (now - this.lastAbsMs < 110) return;
+        this.lastAbsMs = now;
+        // Crisp 14Hz ABS brake-pedal pulsation
+        this.vibrate([16, 22, 16]);
+        this.playThump(82, 0.028, 0.048 * Math.max(0.4, intensity));
+        break;
+      }
+      case 'rollback': {
+        if (now - this.lastRollbackMs < 360) return;
+        this.lastRollbackMs = now;
+        this.vibrate([32, 35, 32]);
+        this.playThump(195, 0.06, 0.07);
+        break;
+      }
+      case 'penalty': {
+        this.vibrate([70, 45, 70]);
+        this.playThump(155, 0.11, 0.09);
+        window.setTimeout(() => this.playThump(120, 0.14, 0.09), 110);
+        break;
+      }
+      case 'pass': {
+        this.vibrate([22, 30, 36]);
+        this.playThump(587, 0.06, 0.065);
+        window.setTimeout(() => this.playThump(880, 0.09, 0.07), 65);
         break;
       }
     }

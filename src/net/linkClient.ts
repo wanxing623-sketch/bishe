@@ -218,7 +218,7 @@ export class LinkClient {
     const raw = serializeControlPacket(pkt);
     const bytes = raw.length;
     this.lastRawPacket = raw;
-    const isAction = Boolean(pkt.action || pkt.gearMode);
+    const isAction = Boolean(pkt.action || pkt.gearMode || pkt.quizAnswer !== undefined);
 
     if (this.staticMode) {
       if (this.bc && this.bcPairedPeerId && this.transport === 'local-sim') {

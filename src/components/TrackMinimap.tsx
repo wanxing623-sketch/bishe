@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import type { TrackDefinition } from '../game/track';
+import { getExamZoneMarkers } from '../game/drivingExam';
+import { sampleTrackAtS, type TrackDefinition } from '../game/track';
 
 export interface MinimapRivalDot {
   id: string;
@@ -23,10 +24,10 @@ export const TrackMinimap: React.FC<TrackMinimapProps> = ({
   carZ,
   carHeading,
   rivals = [],
-  size = 148,
+  size = 152,
 }) => {
   const pad = 16;
-  const { pathD, startPt, scale, offsetX, offsetZ } = useMemo(() => {
+  const { pathD, startPt, examDots, scale, offsetX, offsetZ } = useMemo(() => {
     const { minX, maxX, minZ, maxZ } = track.bounds;
     const spanX = Math.max(1, maxX - minX);
     const spanZ = Math.max(1, maxZ - minZ);
@@ -43,9 +44,25 @@ export const TrackMinimap: React.FC<TrackMinimapProps> = ({
     }
     pts.push('Z');
     const st = track.samples[0];
+
+    const markers =
+      track.category === 'exam'
+        ? getExamZoneMarkers(track.id).map((m) => {
+            const sMid = ((m.progressStart + m.progressEnd) * 0.5) * track.totalLength;
+            const sp = sampleTrackAtS(track, sMid);
+            return {
+              id: m.id,
+              x: sp.x * s + ox,
+              y: sp.z * s + oz,
+              color: m.color,
+            };
+          })
+        : [];
+
     return {
       pathD: pts.join(' '),
       startPt: { x: st.x * s + ox, y: st.z * s + oz },
+      examDots: markers,
       scale: s,
       offsetX: ox,
       offsetZ: oz,
@@ -69,10 +86,30 @@ export const TrackMinimap: React.FC<TrackMinimapProps> = ({
         <path
           d={pathD}
           fill="none"
-          stroke={track.theme.isNight ? 'rgba(34, 211, 238, 0.65)' : 'rgba(226, 232, 240, 0.72)'}
+          stroke={
+            track.category === 'exam'
+              ? 'rgba(52, 211, 153, 0.68)'
+              : track.theme.isNight
+                ? 'rgba(34, 211, 238, 0.65)'
+                : 'rgba(226, 232, 240, 0.72)'
+          }
           strokeWidth="5"
           strokeLinejoin="round"
         />
+
+        {/* Driving exam station / traffic-light / quiz-gate dots */}
+        {examDots.map((d) => (
+          <circle
+            key={d.id}
+            cx={d.x.toFixed(1)}
+            cy={d.y.toFixed(1)}
+            r="3.2"
+            fill={d.color}
+            stroke="#0f172a"
+            strokeWidth="1"
+          />
+        ))}
+
         <circle
           cx={startPt.x}
           cy={startPt.y}
@@ -82,13 +119,13 @@ export const TrackMinimap: React.FC<TrackMinimapProps> = ({
           strokeWidth="1.5"
         />
 
-        {/* AI rival dots */}
+        {/* AI rival / traffic dots */}
         {rivals.map((r) => (
           <circle
             key={r.id}
             cx={(r.x * scale + offsetX).toFixed(1)}
             cy={(r.z * scale + offsetZ).toFixed(1)}
-            r="3.8"
+            r="3.6"
             fill={r.color}
             stroke="#0f172a"
             strokeWidth="1.2"

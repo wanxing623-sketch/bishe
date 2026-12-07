@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_STEERING_CONFIG } from '../shared/protocol';
+import { DEFAULT_STEERING_CONFIG, clampControlPacket } from '../shared/protocol';
 import { AiRaceManager } from '../src/game/aiRacers';
+import { DrivingExamManager, KEMU4_QUIZZES } from '../src/game/drivingExam';
 import {
   TRACK_BLUEPRINTS,
   buildCoastalTrack,
@@ -9,23 +10,36 @@ import {
 } from '../src/game/track';
 import { VehiclePhysics } from '../src/game/vehiclePhysics';
 
-describe('track, vehiclePhysics & aiRacers', () => {
+describe('track, vehiclePhysics, aiRacers & drivingExam', () => {
   const track = buildCoastalTrack(480);
 
-  it('builds all 4 themed closed circuits cleanly without self-intersections', () => {
-    expect(TRACK_BLUEPRINTS.length).toBe(4);
+  it('builds all 7 themed closed maps (4 race + 3 exam) cleanly with real elevation and no self-intersections', () => {
+    expect(TRACK_BLUEPRINTS.length).toBe(7);
+    expect(TRACK_BLUEPRINTS.filter((b) => b.category === 'race').length).toBe(4);
+    expect(TRACK_BLUEPRINTS.filter((b) => b.category === 'exam').length).toBe(3);
 
     for (const bp of TRACK_BLUEPRINTS) {
       const tr = buildTrack(bp.id, 480);
-      expect(tr.totalLength).toBeGreaterThan(1000);
-      expect(tr.totalLength).toBeLessThan(2800);
+      expect(tr.totalLength).toBeGreaterThan(750);
+      expect(tr.totalLength).toBeLessThan(3000);
+      expect(tr.elevationGain).toBeGreaterThan(0);
+
+      // All racing circuits have pronounced uphill/downhill terrain; Subject 2 has its hill-start bridge
+      if (tr.category === 'race') {
+        expect(tr.maxY - tr.minY).toBeGreaterThan(14);
+        expect(tr.maxSlopePct).toBeGreaterThan(5);
+      } else if (tr.id === 'kemu2') {
+        expect(tr.maxSlopePct).toBeGreaterThan(6);
+      }
 
       const n = tr.samples.length;
-      const minClearance = tr.barrierHalfWidth * 2 + 6;
+      const minClearance = tr.barrierHalfWidth * 2 + 4;
       const minIndexSep = 34;
 
       for (let i = 0; i < n; i += 2) {
         const a = tr.samples[i];
+        expect(Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(a.z)).toBe(true);
+        expect(Number.isFinite(a.verticalCurvature)).toBe(true);
         for (let j = i + minIndexSep; j < n; j += 2) {
           if (n - (j - i) < minIndexSep) continue;
           const b = tr.samples[j];
@@ -137,5 +151,131 @@ describe('track, vehiclePhysics & aiRacers', () => {
     expect(standings.map((s) => s.position)).toEqual([1, 2, 3, 4, 5]);
     expect(standings.filter((s) => s.isPlayer).length).toBe(1);
     expect(standings[0].gapMeters).toBe(0);
+  });
+
+  it('simulates real uphill gravity rollback, wet-road ABS pulsation, and 3-axis G-forces', () => {
+    const alpine = buildTrack('alpine', 480);
+    // Find steepest uphill sample
+    let bestIdx = 0;
+    for (let i = 1; i < alpine.samples.length; i++) {
+      if (alpine.samples[i].slope > alpine.samples[bestIdx].slope) bestIdx = i;
+    }
+    const hillSp = alpine.samples[bestIdx];
+    expect(hillSp.slope).toBeGreaterThan(0.06);
+
+    const phys = new VehiclePhysics(alpine, 3);
+    phys.startFreeDrive();
+    phys.state.x = hillSp.x;
+    phys.state.y = hillSp.y;
+    phys.state.z = hillSp.z;
+    phys.state.heading = hillSp.heading;
+    phys.state.vx = 0;
+    phys.state.vz = 0;
+    phys.state.forwardSpeed = 0;
+    phys.state.projection = projectOntoTrack(alpine, hillSp.x, hillSp.z, bestIdx);
+
+    // Holding brake locks the car cleanly on the hill
+    for (let i = 0; i < 30; i++) {
+      phys.step({ steer: 0, throttle: 0, brake: 0.6, gearMode: 'D' }, 1 / 60);
+    }
+    expect(Math.abs(phys.state.forwardSpeed)).toBeLessThan(0.05);
+
+    // Releasing brake with NO throttle allows real slope gravity to pull the car backward!
+    for (let i = 0; i < 90; i++) {
+      phys.step({ steer: 0, throttle: 0, brake: 0, gearMode: 'D' }, 1 / 60);
+    }
+    expect(phys.state.forwardSpeed).toBeLessThan(-0.8);
+    expect(phys.state.slopePct).toBeGreaterThan(5);
+
+    // Wet rainy road (kemu4, surfaceGrip 0.76) triggers ABS events under hard braking from speed
+    const kemu4 = buildTrack('kemu4', 480);
+    expect(kemu4.surfaceGrip).toBeLessThan(0.85);
+    const wetPhys = new VehiclePhysics(kemu4, 1);
+    wetPhys.startFreeDrive();
+    for (let i = 0; i < 120; i++) {
+      wetPhys.step({ steer: 0, throttle: 1, brake: 0, gearMode: 'D' }, 1 / 60);
+    }
+    expect(wetPhys.state.gLong).toBeGreaterThan(0.4);
+
+    let absSeen = false;
+    for (let i = 0; i < 45; i++) {
+      const evs = wetPhys.step({ steer: 0, throttle: 0, brake: 1, gearMode: 'D' }, 1 / 60);
+      if (evs.some((e) => e.event === 'abs')) absSeen = true;
+    }
+    expect(absSeen).toBe(true);
+    expect(wetPhys.state.gLong).toBeLessThan(-0.5);
+  });
+
+  it('runs DrivingExamManager rules for 科目二/三/四, sparse quizAnswer clamping, and calm exam traffic AI', () => {
+    // 科目二: 5 field stations, skip station, collision deduction
+    const kemu2 = buildTrack('kemu2', 480);
+    const p2 = new VehiclePhysics(kemu2, 1);
+    p2.startFreeDrive();
+    const ex2 = new DrivingExamManager(kemu2);
+    ex2.setMuted(true);
+    expect(ex2.isExamTrack).toBe(true);
+    expect(ex2.getSnapshot(p2.state).stations.length).toBe(5);
+    expect(ex2.getSnapshot(p2.state).score).toBe(100);
+    ex2.skipCurrentStation();
+    expect(ex2.getSnapshot(p2.state).stations[0].status).toBe('skipped');
+    const colEv = ex2.notifyCollision();
+    expect(colEv?.event).toBe('penalty');
+    expect(ex2.getSnapshot(p2.state).score).toBeLessThan(100);
+
+    // 科目三: traffic light cycles & calm legal AI civil traffic
+    const kemu3 = buildTrack('kemu3', 480);
+    const ai3 = new AiRaceManager(kemu3, kemu3.defaultAiCount, 1);
+    const p3 = new VehiclePhysics(kemu3, 1, ai3.getPlayerGridOffset());
+    p3.startFreeDrive(ai3.getPlayerGridOffset());
+    for (let i = 0; i < 180; i++) {
+      ai3.step(1 / 60, 'racing', p3.state, p3.state.totalDist);
+    }
+    for (const c of ai3.cars) {
+      // Calm urban civil traffic stays well below racing GT top speeds (~16 m/s = ~58 km/h)
+      expect(c.speed).toBeLessThan(17.5);
+    }
+    const ex3 = new DrivingExamManager(kemu3);
+    ex3.setMuted(true);
+    const seenLights = new Set<string>();
+    for (let i = 0; i < 24; i++) {
+      seenLights.add(ex3.getTrafficLightState().phase);
+      ex3.step(1.0, p3.state, 0, 0);
+    }
+    expect(seenLights.has('green') && seenLights.has('yellow') && seenLights.has('red')).toBe(true);
+
+    // 科目四: 6 safety scenario quizzes & remote sparse quizAnswer packet validation
+    const kemu4 = buildTrack('kemu4', 480);
+    expect(KEMU4_QUIZZES.length).toBe(6);
+    const validQuizPkt = clampControlPacket({
+      steer: 0,
+      throttle: 0,
+      brake: 0,
+      t: Date.now(),
+      quizAnswer: 2,
+    });
+    expect(validQuizPkt?.quizAnswer).toBe(2);
+
+    const ex4 = new DrivingExamManager(kemu4);
+    ex4.setMuted(true);
+    const p4 = new VehiclePhysics(kemu4, 1);
+    p4.startFreeDrive();
+    // Place car just past first quiz gate progress to trigger modal
+    const q0 = KEMU4_QUIZZES[0];
+    const targetP = q0.progress + 0.005;
+    p4.state.totalDist = targetP * kemu4.totalLength;
+    p4.state.projection = {
+      ...p4.state.projection,
+      s: targetP * kemu4.totalLength,
+      progress: targetP,
+    };
+    ex4.step(0.05, p4.state, 0, 0);
+    expect(ex4.isQuizPaused).toBe(true);
+    expect(ex4.getTelemetryQuiz()?.id).toBe(q0.id);
+
+    const wrongIdx = (q0.correctIndex + 1) % q0.options.length;
+    const wrongEv = ex4.submitQuizAnswer(wrongIdx);
+    expect(wrongEv?.event).toBe('penalty');
+    expect(ex4.isQuizPaused).toBe(false);
+    expect(ex4.getSnapshot(p4.state).score).toBe(90);
   });
 });
