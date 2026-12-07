@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   Check,
   CloudRain,
+  Columns2,
   Compass,
   Copy,
   Flag,
@@ -11,14 +12,17 @@ import {
   Mountain,
   Play,
   QrCode,
+  Rows2,
   Smartphone,
   Sparkles,
   Trophy,
+  User,
   Users,
   Volume2,
   VolumeX,
   Wifi,
 } from 'lucide-react';
+import type { SplitLayout } from '../game/raceScene';
 import {
   getAllTrackSummaries,
   type TrackCategory,
@@ -27,6 +31,8 @@ import {
 } from '../game/track';
 import { formatLapTime } from '../utils/format';
 
+export type PlayMode = '1p' | '2p';
+
 export interface SavedMapRecord {
   bestLapMs?: number;
   bestExamScore?: number;
@@ -34,17 +40,25 @@ export interface SavedMapRecord {
 }
 
 interface HomeLobbyProps {
+  playMode: PlayMode;
+  splitLayout: SplitLayout;
   selectedTrackId: TrackId;
   aiCount: number;
   roomCode: string;
   controllerUrl: string;
   peerConnected: boolean;
   peerDevice: string;
+  roomCode2: string;
+  controllerUrl2: string;
+  peer2Connected: boolean;
+  peer2Device: string;
   transportLabel: string;
   staticP2p: boolean;
   muted: boolean;
   hasActiveSession: boolean;
   records: Partial<Record<TrackId, SavedMapRecord>>;
+  onChangePlayMode: (mode: PlayMode) => void;
+  onChangeSplitLayout: (layout: SplitLayout) => void;
   onSelectTrack: (trackId: TrackId) => void;
   onChangeAiCount: (count: number) => void;
   onStartDrive: (trackId: TrackId) => void;
@@ -96,17 +110,25 @@ function buildElevationSvg(track: TrackDefinition, w: number, h: number): { line
 }
 
 export const HomeLobby: React.FC<HomeLobbyProps> = ({
+  playMode,
+  splitLayout,
   selectedTrackId,
   aiCount,
   roomCode,
   controllerUrl,
   peerConnected,
   peerDevice,
+  roomCode2,
+  controllerUrl2,
+  peer2Connected,
+  peer2Device,
   transportLabel,
   staticP2p,
   muted,
   hasActiveSession,
   records,
+  onChangePlayMode,
+  onChangeSplitLayout,
   onSelectTrack,
   onChangeAiCount,
   onStartDrive,
@@ -117,7 +139,9 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
   const allTracks = useMemo(() => getAllTrackSummaries(), []);
   const [filter, setFilter] = useState<'all' | TrackCategory>('all');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [copied, setCopied] = useState(false);
+  const [qrDataUrl2, setQrDataUrl2] = useState<string>('');
+  const [copied, setCopied] = useState<0 | 1 | 2>(0);
+  const is2P = playMode === '2p';
 
   const visibleTracks = useMemo(
     () => (filter === 'all' ? allTracks : allTracks.filter((t) => t.category === filter)),
@@ -151,11 +175,32 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
     };
   }, [controllerUrl]);
 
-  const handleCopy = () => {
-    if (!controllerUrl) return;
-    navigator.clipboard?.writeText(controllerUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+  useEffect(() => {
+    let cancelled = false;
+    if (!is2P || !controllerUrl2) {
+      setQrDataUrl2('');
+      return;
+    }
+    QRCode.toDataURL(controllerUrl2, {
+      width: 200,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl2(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [is2P, controllerUrl2]);
+
+  const handleCopy = (slot: 1 | 2 = 1) => {
+    const targetUrl = slot === 1 ? controllerUrl : controllerUrl2;
+    if (!targetUrl) return;
+    navigator.clipboard?.writeText(targetUrl).then(() => {
+      setCopied(slot);
+      setTimeout(() => setCopied(0), 1800);
     });
   };
 
@@ -187,25 +232,59 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 1P / 2P Split-Screen Mode Switcher */}
+          <div className="inline-flex items-center gap-0.5 rounded-xl bg-slate-900/90 border border-white/15 p-0.5">
+            <button
+              type="button"
+              onClick={() => onChangePlayMode('1p')}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                !is2P
+                  ? 'bg-orange-500 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <User className="h-3.5 w-3.5" />
+              <span>单人</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangePlayMode('2p')}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                is2P
+                  ? 'bg-gradient-to-r from-orange-400 to-cyan-400 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>双人分屏</span>
+            </button>
+          </div>
+
           {/* Pairing Status Pill */}
           <button
             type="button"
             onClick={onOpenFullPairing}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-              peerConnected
+              (is2P ? peerConnected && peer2Connected : peerConnected)
                 ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
                 : 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-orange-400/50'
             }`}
           >
             <span
               className={`h-2 w-2 rounded-full ${
-                peerConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                (is2P ? peerConnected || peer2Connected : peerConnected)
+                  ? 'bg-emerald-400 animate-pulse'
+                  : 'bg-amber-400'
               }`}
             />
             <Smartphone className="h-3.5 w-3.5" />
             <span>
-              {peerConnected ? `已连接 ${peerDevice || '手机方向盘'}` : `房间 ${roomCode || '----'}`}
+              {is2P
+                ? `双人配对 ${(peerConnected ? 1 : 0) + (peer2Connected ? 1 : 0)}/2`
+                : peerConnected
+                  ? `已连接 ${peerDevice || '手机方向盘'}`
+                  : `房间 ${roomCode || '----'}`}
             </span>
           </button>
 
@@ -281,13 +360,13 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
 
               <div className="hidden md:flex items-center gap-1.5 text-[11px] text-slate-300/90">
                 <span className="rounded-lg bg-slate-900/75 border border-white/10 px-2 py-1">
+                  🪞 三后视镜+倒车下翻
+                </span>
+                <span className="rounded-lg bg-slate-900/75 border border-white/10 px-2 py-1">
                   ⛰️ 真实上下坡重力
                 </span>
                 <span className="rounded-lg bg-slate-900/75 border border-white/10 px-2 py-1">
-                  🛑 ABS 脉动防抱死
-                </span>
-                <span className="rounded-lg bg-slate-900/75 border border-white/10 px-2 py-1">
-                  📳 路感与坡溜振动
+                  🛑 ABS 脉动
                 </span>
               </div>
             </div>
@@ -548,22 +627,60 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
                 </svg>
               </div>
 
-              {/* Mode options: AI opponents on race tracks OR exam info on exam tracks */}
-              {isExam ? (
+              {/* Mode options: 2P Split-Screen Layout + AI OR 1P Exam Info */}
+              {is2P && (
+                <div className="rounded-2xl bg-gradient-to-r from-orange-500/12 to-cyan-500/12 border border-white/14 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span className="text-white inline-flex items-center gap-1">
+                      <Users className="h-3.5 w-3.5 text-cyan-300" />
+                      双人分屏布局
+                    </span>
+                    <div className="inline-flex gap-1 rounded-lg bg-slate-950/80 p-0.5 border border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => onChangeSplitLayout('side')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                          splitLayout === 'side' ? 'bg-white text-slate-950' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <Columns2 className="h-3 w-3" />
+                        左右
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeSplitLayout('stack')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                          splitLayout === 'stack' ? 'bg-white text-slate-950' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <Rows2 className="h-3 w-3" />
+                        上下
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[10px] text-slate-300 leading-snug">
+                    {isExam
+                      ? '双人模式下将在考场进行 1 圈同屏 PK（完整 100 分语音评分与科四答题请切回单人模式）。'
+                      : 'P1 烈焰橙 vs P2 极光青：双方独立视角、独立三后视镜、真实车体碰撞与尾流超车！'}
+                  </div>
+                </div>
+              )}
+
+              {isExam && !is2P ? (
                 <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 px-3 py-2 text-[11px] text-emerald-100/95 space-y-1">
                   <div className="font-bold text-emerald-300">
                     📋 满分 100 分 · 支持语音考官播报
                   </div>
                   <div className="text-slate-300 text-[10px] leading-relaxed">
                     {selectedTrack.id === 'kemu2' &&
-                      '含倒车入库、侧方停车、10% 坡道定点停车与防后溜起步、直角转弯、S 弯；不熟悉项目可随时点击“跳过当前项”自由练。'}
+                      '含倒车入库、侧方停车、10% 坡道定点停车与防后溜起步、直角转弯、S 弯；挂 R 挡后视镜自动下翻看线！'}
                     {selectedTrack.id === 'kemu3' &&
                       '内置动态红绿灯、学校/人行横道/公交站 30km/h 限速、直线行驶、加减挡与靠边停车，配 3 辆社会陪练车流。'}
                     {selectedTrack.id === 'kemu4' &&
                       '模拟雨雾湿滑低抓地路面（76% 抓地力），沿途 6 道情景龙门触发安全文明答题，支持电脑键盘 1~4 或手机端远程作答！'}
                   </div>
                 </div>
-              ) : (
+              ) : !isExam ? (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-bold text-slate-300">
                     <span className="inline-flex items-center gap-1">
@@ -571,7 +688,11 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
                       AI 竞速对手数量
                     </span>
                     <span className="text-[10px] text-slate-400">
-                      {aiCount === 0 ? '无碰撞纯计时' : `共 ${aiCount + 1} 车同场`}
+                      {aiCount === 0
+                        ? is2P
+                          ? '纯 1v1 双人对决'
+                          : '无碰撞纯计时'
+                        : `共 ${aiCount + (is2P ? 2 : 1)} 车同场`}
                     </span>
                   </div>
                   <div className="grid grid-cols-4 gap-1.5">
@@ -588,13 +709,13 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
                               : 'bg-slate-900/80 border-white/10 text-slate-300 hover:border-white/25'
                           }`}
                         >
-                          {opt.label}
+                          {opt.count === 0 && is2P ? '1v1' : opt.label}
                         </button>
                       );
                     })}
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {/* Saved Best Record Banner */}
               {selectedRec &&
@@ -618,77 +739,178 @@ export const HomeLobby: React.FC<HomeLobbyProps> = ({
                 type="button"
                 onClick={() => onStartDrive(selectedTrack.id)}
                 className={`w-full flex items-center justify-center gap-2 rounded-2xl py-3.5 px-4 text-sm font-black tracking-wide transition transform active:scale-[0.99] cursor-pointer shadow-xl ${
-                  isExam
-                    ? 'bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 text-slate-950 hover:brightness-105 shadow-emerald-500/25'
-                    : 'bg-gradient-to-r from-orange-500 via-amber-500 to-orange-400 text-slate-950 hover:brightness-105 shadow-orange-500/30'
+                  is2P
+                    ? 'bg-gradient-to-r from-orange-500 via-amber-400 to-cyan-400 text-slate-950 hover:brightness-105 shadow-cyan-500/25'
+                    : isExam
+                      ? 'bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 text-slate-950 hover:brightness-105 shadow-emerald-500/25'
+                      : 'bg-gradient-to-r from-orange-500 via-amber-500 to-orange-400 text-slate-950 hover:brightness-105 shadow-orange-500/30'
                 }`}
               >
                 <Play className="h-4 w-4 fill-current" />
-                <span>{isExam ? `进入 ${selectedTrack.name}` : `发车 · ${selectedTrack.name}`}</span>
+                <span>
+                  {is2P
+                    ? `双人分屏发车 · ${selectedTrack.name}`
+                    : isExam
+                      ? `进入 ${selectedTrack.name}`
+                      : `发车 · ${selectedTrack.name}`}
+                </span>
               </button>
               <div className="text-center text-[10px] text-slate-400">
-                支持手机陀螺仪方向盘 · 也可用键盘 <span className="font-mono text-slate-300">WASD / 方向键</span> + <span className="font-mono text-slate-300">V</span> 切视角
+                {is2P ? (
+                  <>
+                    两台手机各自扫码 · 或键盘 <span className="font-mono text-orange-300">WASD</span> vs{' '}
+                    <span className="font-mono text-cyan-300">↑↓←→</span> ·{' '}
+                    <span className="font-mono text-slate-300">B</span> 后视镜
+                  </>
+                ) : (
+                  <>
+                    支持手机陀螺仪 · 键盘 <span className="font-mono text-slate-300">WASD / 方向键</span> ·{' '}
+                    <span className="font-mono text-slate-300">C</span> 切视角 ·{' '}
+                    <span className="font-mono text-slate-300">B</span> 后视镜
+                  </>
+                )}
               </div>
             </div>
 
-            {/* Compact Phone QR Pairing Sidebar Card */}
+            {/* Compact Phone QR Pairing Sidebar Card (1 QR in 1P, Dual Side-by-Side QR in 2P!) */}
             <div className="rounded-3xl bg-slate-950/78 border border-white/12 p-3.5 backdrop-blur-xl shadow-xl">
               <div className="flex items-center justify-between mb-2.5">
                 <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white">
                   <QrCode className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>手机扫码当方向盘</span>
+                  <span>{is2P ? '双人独立扫码配对' : '手机扫码当方向盘'}</span>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
-                  <Wifi className="h-3 w-3 text-emerald-400" />
-                  {staticP2p ? 'P2P' : transportLabel || 'LAN'}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={onOpenFullPairing}
-                  title="点击放大二维码"
-                  className="shrink-0 rounded-2xl bg-white p-1.5 shadow hover:scale-[1.03] transition cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-300 hover:text-cyan-200 cursor-pointer"
                 >
-                  {qrDataUrl ? (
-                    <img src={qrDataUrl} alt="手机扫码配对二维码" className="h-24 w-24 block rounded-lg" />
-                  ) : (
-                    <div className="h-24 w-24 flex items-center justify-center text-[10px] text-slate-500">
-                      生成中…
-                    </div>
-                  )}
+                  <Wifi className="h-3 w-3 text-emerald-400" />
+                  {is2P ? '展开双码大图' : staticP2p ? 'P2P' : transportLabel || 'LAN'}
                 </button>
+              </div>
 
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="text-[10px] text-slate-400">配对房间号</div>
-                  <div className="text-2xl font-black font-mono tracking-[0.22em] text-orange-400 leading-none">
-                    {roomCode || '----'}
-                  </div>
-                  <div className="text-[10px] text-slate-300 truncate">
-                    {peerConnected
-                      ? `✅ 已连接：${peerDevice || '移动设备'}`
-                      : '扫码后横屏握持，支持震动反馈'}
-                  </div>
-                  <div className="flex items-center gap-1.5 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={handleCopy}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/18 px-2 py-1 text-[10px] font-bold text-slate-200 transition cursor-pointer"
+              {is2P ? (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {[
+                    {
+                      slot: 1 as const,
+                      label: 'P1 烈焰橙',
+                      code: roomCode,
+                      qr: qrDataUrl,
+                      ok: peerConnected,
+                      dev: peerDevice,
+                      border: 'border-orange-400/40 bg-orange-950/20',
+                      text: 'text-orange-400',
+                    },
+                    {
+                      slot: 2 as const,
+                      label: 'P2 极光青',
+                      code: roomCode2,
+                      qr: qrDataUrl2,
+                      ok: peer2Connected,
+                      dev: peer2Device,
+                      border: 'border-cyan-400/40 bg-cyan-950/20',
+                      text: 'text-cyan-400',
+                    },
+                  ].map((s) => (
+                    <div
+                      key={s.slot}
+                      className={`rounded-2xl border p-2 flex flex-col items-center text-center gap-1 ${s.border}`}
                     >
-                      {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                      {copied ? '已复制' : '复制链接'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onOpenFullPairing}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/18 px-2 py-1 text-[10px] font-bold text-cyan-300 transition cursor-pointer"
-                    >
-                      放大二维码
-                    </button>
+                      <div className="w-full flex items-center justify-between text-[10px] font-black px-0.5">
+                        <span className={s.text}>{s.label}</span>
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            s.ok ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'
+                          }`}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenFullPairing}
+                        className="rounded-xl bg-white p-1 shadow hover:scale-[1.03] transition cursor-pointer"
+                        title="点击放大双人二维码"
+                      >
+                        {s.qr ? (
+                          <img src={s.qr} alt={`${s.label} 二维码`} className="h-24 w-24 block rounded" />
+                        ) : (
+                          <div className="h-24 w-24 flex items-center justify-center text-[9px] text-slate-500">
+                            生成中…
+                          </div>
+                        )}
+                      </button>
+                      <div className={`text-sm font-black font-mono tracking-[0.18em] ${s.text}`}>
+                        {s.code || '----'}
+                      </div>
+                      <div className="text-[9px] text-slate-300 truncate w-full">
+                        {s.ok ? `✅ ${s.dev || '已连接'}` : '待扫码'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(s.slot)}
+                        className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-white/10 hover:bg-white/18 py-0.5 text-[9px] font-bold text-slate-200 cursor-pointer"
+                      >
+                        {copied === s.slot ? (
+                          <Check className="h-2.5 w-2.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-2.5 w-2.5" />
+                        )}
+                        {copied === s.slot ? '已复制' : '复制'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={onOpenFullPairing}
+                    title="点击放大二维码"
+                    className="shrink-0 rounded-2xl bg-white p-1.5 shadow hover:scale-[1.03] transition cursor-pointer"
+                  >
+                    {qrDataUrl ? (
+                      <img src={qrDataUrl} alt="手机扫码配对二维码" className="h-24 w-24 block rounded-lg" />
+                    ) : (
+                      <div className="h-24 w-24 flex items-center justify-center text-[10px] text-slate-500">
+                        生成中…
+                      </div>
+                    )}
+                  </button>
+
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="text-[10px] text-slate-400">配对房间号</div>
+                    <div className="text-2xl font-black font-mono tracking-[0.22em] text-orange-400 leading-none">
+                      {roomCode || '----'}
+                    </div>
+                    <div className="text-[10px] text-slate-300 truncate">
+                      {peerConnected
+                        ? `✅ 已连接：${peerDevice || '移动设备'}`
+                        : '扫码后横屏握持，支持震动反馈'}
+                    </div>
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(1)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/18 px-2 py-1 text-[10px] font-bold text-slate-200 transition cursor-pointer"
+                      >
+                        {copied === 1 ? (
+                          <Check className="h-3 w-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        {copied === 1 ? '已复制' : '复制链接'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenFullPairing}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/18 px-2 py-1 text-[10px] font-bold text-cyan-300 transition cursor-pointer"
+                      >
+                        放大二维码
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
           </aside>
         </div>

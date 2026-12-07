@@ -68,10 +68,12 @@ export interface TelemetryPacket {
   bestMs?: number | null;
   offtrack?: boolean;
   phase?: 'waiting' | 'countdown' | 'racing' | 'finished';
-  /** Live race standing when AI opponents are active (1-based) */
+  /** Live race standing when AI opponents / 2P rivals are active (1-based) */
   pos?: number;
   totalCars?: number;
   trackName?: string;
+  /** Optional player slot (1 = P1 Orange, 2 = P2 Cyan) for 2-player split-screen mode */
+  playerSlot?: 1 | 2;
   /** Live road slope (%) & G-forces for realistic driving feedback */
   slopePct?: number;
   gLat?: number;

@@ -30,12 +30,18 @@ export function getAppBaseUrl(): string {
   return `${window.location.origin}${withTrailing}`;
 }
 
-export function buildControllerUrl(originOrBase: string, room: string, sim = false): string {
+export function buildControllerUrl(
+  originOrBase: string,
+  room: string,
+  sim = false,
+  playerSlot?: 1 | 2
+): string {
   const simSuffix = sim ? '&sim=1' : '';
+  const slotSuffix = playerSlot ? `&player=${playerSlot}` : '';
   if (isStaticP2pMode()) {
     const cleanBase = originOrBase.endsWith('/') ? originOrBase : `${originOrBase}/`;
-    return `${cleanBase}?mode=controller&room=${encodeURIComponent(room)}${simSuffix}`;
+    return `${cleanBase}?mode=controller&room=${encodeURIComponent(room)}${slotSuffix}${simSuffix}`;
   }
   const cleanOrigin = originOrBase.replace(/\/+$/, '');
-  return `${cleanOrigin}/controller?room=${encodeURIComponent(room)}${simSuffix}`;
+  return `${cleanOrigin}/controller?room=${encodeURIComponent(room)}${slotSuffix}${simSuffix}`;
 }

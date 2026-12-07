@@ -40,6 +40,90 @@ function createSignBannerTexture(
 }
 
 export type CameraMode = 'cockpit' | 'hood' | 'chase';
+export type SplitLayout = 'side' | 'stack';
+
+export interface SplitPlayerFrame {
+  slot: 1 | 2;
+  name: string;
+  number: string;
+  accentColor: string;
+  state: VehicleState;
+  brakeInput: number;
+  throttleInput: number;
+  cameraMode: CameraMode;
+}
+
+interface PlayerCameraRigState {
+  fov: number;
+  chasePos: THREE.Vector3;
+  chaseLook: THREE.Vector3;
+  chaseSway: number;
+  chaseInitialized: boolean;
+  cockpitLookLag: number;
+  reverseMirrorTilt: number;
+}
+
+/**
+ * Builds a PlaneGeometry with horizontally flipped UVs (u' = 1 - u) so rear-facing
+ * mirror cameras render with physically accurate left-right mirror optics.
+ */
+export function createMirroredPlaneGeometry(width: number, height: number): THREE.PlaneGeometry {
+  const geom = new THREE.PlaneGeometry(width, height);
+  const uv = geom.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setX(i, 1 - uv.getX(i));
+  }
+  uv.needsUpdate = true;
+  return geom;
+}
+
+function createCameraRigState(): PlayerCameraRigState {
+  return {
+    fov: 64,
+    chasePos: new THREE.Vector3(),
+    chaseLook: new THREE.Vector3(),
+    chaseSway: 0,
+    chaseInitialized: false,
+    cockpitLookLag: 0,
+    reverseMirrorTilt: 0,
+  };
+}
+
+function playerFrameToVisualCar(frame: SplitPlayerFrame): AiCarState {
+  const s = frame.state;
+  return {
+    profile: {
+      id: `human-p${frame.slot}`,
+      name: frame.name,
+      number: frame.number,
+      bodyColor: frame.accentColor,
+      stripeColor: '#f8fafc',
+      skill: 1,
+      preferredLane: 0,
+      aggression: 0,
+    },
+    totalDist: s.totalDist,
+    s: s.projection.s,
+    lateral: s.projection.lateralOffset,
+    targetLateral: s.projection.lateralOffset,
+    lateralVel: 0,
+    speed: Math.abs(s.forwardSpeed),
+    heading: s.heading,
+    slope: s.projection.slope,
+    rollRad: s.rollRad,
+    pitchRad: s.pitchRad,
+    wheelSpinRad: s.wheelSpinRad,
+    steerVisual: s.steerVisual,
+    braking: frame.brakeInput > 0.08,
+    x: s.x,
+    y: s.y + s.suspensionBump,
+    z: s.z,
+    lap: s.lap,
+    finished: s.phase === 'finished',
+    finishTimeMs: s.phase === 'finished' ? Math.round(s.totalRaceMs) : null,
+    bumpCooldown: 0,
+  };
+}
 
 function createAsphaltTexture(theme: TrackTheme): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -595,11 +679,34 @@ export class RaceScene {
   private readonly dashTexture: THREE.CanvasTexture;
   private lastDashDrawMs = 0;
 
+  // Player accent material (swapped cleanly between P1 Orange & P2 Cyan in split-screen!)
+  private playerAccentMat: THREE.MeshStandardMaterial | null = null;
+
+  // Real-time 3D First-Person Rearview & Left/Right Side Mirrors (WebGLRenderTarget)
+  private mirrorsEnabled = true;
+  private readonly mirrorCenterRT: THREE.WebGLRenderTarget;
+  private readonly mirrorLeftRT: THREE.WebGLRenderTarget;
+  private readonly mirrorRightRT: THREE.WebGLRenderTarget;
+  private readonly mirrorCam = new THREE.PerspectiveCamera(44, 3.6, 0.25, 420);
+  private centerMirrorGroup: THREE.Group | null = null;
+  private leftMirrorGroup: THREE.Group | null = null;
+  private rightMirrorGroup: THREE.Group | null = null;
+  private leftMirrorArm: THREE.Mesh | null = null;
+  private rightMirrorArm: THREE.Mesh | null = null;
+  private mirrorCenterGlassMat: THREE.MeshBasicMaterial | null = null;
+  private mirrorLeftGlassMat: THREE.MeshBasicMaterial | null = null;
+  private mirrorRightGlassMat: THREE.MeshBasicMaterial | null = null;
+  private mirrorReverseBadge: THREE.MeshBasicMaterial | null = null;
+
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
   private skyDome: THREE.Mesh | null = null;
 
   private cameraMode: CameraMode = 'cockpit';
+  private readonly rigStates: [PlayerCameraRigState, PlayerCameraRigState] = [
+    createCameraRigState(),
+    createCameraRigState(),
+  ];
   private chasePos = new THREE.Vector3();
   private chaseLook = new THREE.Vector3();
   private chaseSway = 0;
@@ -672,6 +779,18 @@ export class RaceScene {
     this.dashCanvas.height = 192;
     this.dashCtx = this.dashCanvas.getContext('2d')!;
     this.dashTexture = new THREE.CanvasTexture(this.dashCanvas);
+
+    // Lightweight offscreen render targets for center rearview + left/right side wing mirrors
+    const rtOpts: THREE.RenderTargetOptions = {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    };
+    this.mirrorCenterRT = new THREE.WebGLRenderTarget(384, 104, rtOpts);
+    this.mirrorLeftRT = new THREE.WebGLRenderTarget(224, 130, rtOpts);
+    this.mirrorRightRT = new THREE.WebGLRenderTarget(224, 130, rtOpts);
     this.dashTexture.colorSpace = THREE.SRGBColorSpace;
 
     this.scene.add(this.worldGroup);
@@ -695,6 +814,8 @@ export class RaceScene {
     this.rainLines = null;
     this.rainBasePos = null;
     this.chaseInitialized = false;
+    this.rigStates[0].chaseInitialized = false;
+    this.rigStates[1].chaseInitialized = false;
 
     // Clear previous world geometry & textures cleanly
     if (this.skyDome) {
@@ -758,6 +879,12 @@ export class RaceScene {
     const camY = this.track.maxY + Math.max(42, span * 0.16) + Math.sin(tSec * 0.35) * 7;
 
     this.cockpitGroup.visible = false;
+    // Restore full viewport & disable scissor in case exiting 2P split-screen
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, w, h);
+    this.camera.aspect = w / h;
     this.camera.fov = 52;
     this.camera.updateProjectionMatrix();
     this.camera.position.set(camX, camY, camZ);
@@ -804,11 +931,154 @@ export class RaceScene {
     return this.cameraMode;
   }
 
+  public isMirrorsEnabled(): boolean {
+    return this.mirrorsEnabled;
+  }
+
+  public setMirrorsEnabled(enabled: boolean): void {
+    this.mirrorsEnabled = enabled;
+    const offColor = '#243447';
+    const onColor = '#ffffff';
+    if (this.mirrorCenterGlassMat) {
+      this.mirrorCenterGlassMat.map = enabled ? this.mirrorCenterRT.texture : null;
+      this.mirrorCenterGlassMat.color.set(enabled ? onColor : offColor);
+      this.mirrorCenterGlassMat.needsUpdate = true;
+    }
+    if (this.mirrorLeftGlassMat) {
+      this.mirrorLeftGlassMat.map = enabled ? this.mirrorLeftRT.texture : null;
+      this.mirrorLeftGlassMat.color.set(enabled ? onColor : offColor);
+      this.mirrorLeftGlassMat.needsUpdate = true;
+    }
+    if (this.mirrorRightGlassMat) {
+      this.mirrorRightGlassMat.map = enabled ? this.mirrorRightRT.texture : null;
+      this.mirrorRightGlassMat.color.set(enabled ? onColor : offColor);
+      this.mirrorRightGlassMat.needsUpdate = true;
+    }
+  }
+
+  public resetSplitCameraRig(slot: 1 | 2): void {
+    this.rigStates[slot - 1].chaseInitialized = false;
+  }
+
+  /**
+   * Adapts center & left/right 3D cockpit mirror placement so all 3 mirrors remain
+   * clearly visible across 21:9, 16:9, 4:3, side-by-side 2P, and stacked 2P viewports.
+   */
+  private layoutMirrorsForAspect(aspect: number, fovDeg: number): void {
+    const tanHalfV = Math.tan((fovDeg * Math.PI) / 360);
+    const halfW = tanHalfV * aspect;
+
+    if (this.centerMirrorGroup) {
+      const compactCenter = clamp(aspect / 1.15, 0.72, 1.0);
+      this.centerMirrorGroup.scale.setScalar(compactCenter);
+      this.centerMirrorGroup.position.set(0, aspect > 2.4 ? 1.355 : 1.385, 0.46);
+    }
+
+    // Side mirrors sit on the exterior doors at x = ±0.90 on wide viewports,
+    // and smoothly tuck inward as digital A-pillar monitors on narrow split-screen halves.
+    const dz = 1.14; // z(0.96) - eyeZ(-0.18)
+    const mirrorX = clamp(dz * halfW * 0.76, 0.41, 0.90);
+    const isTucked = mirrorX < 0.78;
+    const sideScale = clamp(aspect / 1.32, 0.68, 1.0);
+    const sideY = isTucked ? 1.055 : 1.03;
+
+    if (this.leftMirrorGroup) {
+      this.leftMirrorGroup.position.set(mirrorX, sideY, 0.96);
+      this.leftMirrorGroup.scale.setScalar(sideScale);
+      this.leftMirrorGroup.rotation.y = isTucked ? 0.26 : 0.2;
+    }
+    if (this.rightMirrorGroup) {
+      this.rightMirrorGroup.position.set(-mirrorX, sideY, 0.96);
+      this.rightMirrorGroup.scale.setScalar(sideScale);
+      this.rightMirrorGroup.rotation.y = isTucked ? -0.26 : -0.2;
+    }
+    if (this.leftMirrorArm) this.leftMirrorArm.visible = !isTucked;
+    if (this.rightMirrorArm) this.rightMirrorArm.visible = !isTucked;
+  }
+
+  /**
+   * Captures live rear-facing views into the 3 cockpit mirror render targets.
+   * Reuses the main frame's shadow map (zero extra shadow pass cost!) and tilts side
+   * mirrors subtly downward in Reverse ('R') gear for 科目二 parking bay visibility.
+   */
+  private renderRearviewMirrors(reverseTilt: number): void {
+    if (!this.mirrorsEnabled) return;
+
+    this.carRoot.updateMatrixWorld(true);
+    const prevCarVisible = this.carRoot.visible;
+    const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevRainVisible = this.rainLines ? this.rainLines.visible : false;
+
+    this.carRoot.visible = false;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.setScissorTest(false);
+    if (this.rainLines) this.rainLines.visible = false;
+
+    const up = new THREE.Vector3(0, 1, 0);
+    const mw = this.chassisTilt.matrixWorld;
+    const renderOne = (
+      rt: THREE.WebGLRenderTarget,
+      eyeLocal: THREE.Vector3,
+      lookLocal: THREE.Vector3,
+      fov: number
+    ) => {
+      this.mirrorCam.fov = fov;
+      this.mirrorCam.aspect = rt.width / rt.height;
+      this.mirrorCam.updateProjectionMatrix();
+      this.mirrorCam.position.copy(eyeLocal).applyMatrix4(mw);
+      const targetWorld = lookLocal.clone().applyMatrix4(mw);
+      this.mirrorCam.up.copy(up);
+      this.mirrorCam.lookAt(targetWorld);
+      this.renderer.setRenderTarget(rt);
+      this.renderer.setViewport(0, 0, rt.width, rt.height);
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.mirrorCam);
+    };
+
+    // 1. Center interior rearview mirror (wide rear view along -Z)
+    renderOne(
+      this.mirrorCenterRT,
+      new THREE.Vector3(0, 1.38, -0.35),
+      new THREE.Vector3(0, 1.18 - reverseTilt * 1.4, -46),
+      44 + reverseTilt * 6
+    );
+
+    // 2. Left exterior wing mirror (+X in carRoot is driver-left)
+    const sideLookY = 0.68 - reverseTilt * 3.1;
+    const sideFov = 48 + reverseTilt * 8;
+    renderOne(
+      this.mirrorLeftRT,
+      new THREE.Vector3(1.06, 1.04, 0.28),
+      new THREE.Vector3(7.6 - reverseTilt * 2.2, sideLookY, -34 + reverseTilt * 10),
+      sideFov
+    );
+
+    // 3. Right exterior wing mirror (-X in carRoot is driver-right)
+    renderOne(
+      this.mirrorRightRT,
+      new THREE.Vector3(-1.06, 1.04, 0.28),
+      new THREE.Vector3(-7.6 + reverseTilt * 2.2, sideLookY, -34 + reverseTilt * 10),
+      sideFov
+    );
+
+    // Subtle amber LED indicator on center mirror housing when auto-reverse dip is active
+    if (this.mirrorReverseBadge) {
+      this.mirrorReverseBadge.color.set(reverseTilt > 0.25 ? '#f59e0b' : '#10b981');
+    }
+
+    if (this.rainLines) this.rainLines.visible = prevRainVisible;
+    this.renderer.setRenderTarget(prevTarget);
+    this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+    this.carRoot.visible = prevCarVisible;
+  }
+
   public setCameraMode(mode: CameraMode): void {
     this.cameraMode = mode;
     this.cockpitGroup.visible = mode === 'cockpit';
     this.exteriorGroup.visible = mode !== 'cockpit';
     this.chaseInitialized = false;
+    this.rigStates[0].chaseInitialized = false;
   }
 
   public cycleCameraMode(): CameraMode {
@@ -843,6 +1113,11 @@ export class RaceScene {
 
     if (trafficLightColor && this.trafficLightMats.length > 0) {
       this.applyTrafficLightColor(trafficLightColor);
+    }
+
+    // Update 1P accent tint (in case returning from 2P cyan viewport)
+    if (this.playerAccentMat) {
+      this.playerAccentMat.color.set('#f97316');
     }
 
     // Move car to world pose (forward = +Z inside carRoot when rotation.y = heading)
@@ -1044,7 +1319,288 @@ export class RaceScene {
     // Animate 3D falling rain streaks around the active camera on rainy safety-exam maps
     this.updateRain(dt, this.camera.position.x, this.camera.position.y, this.camera.position.z);
 
+    // Update live 3D rearview + side wing mirrors (with automatic reverse downward tilt!)
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    const aspect = w / h;
+    if (this.cameraMode === 'cockpit') {
+      const targetRevTilt = state.gear === 'R' ? 1 : 0;
+      const rig0 = this.rigStates[0];
+      rig0.reverseMirrorTilt +=
+        (targetRevTilt - rig0.reverseMirrorTilt) * (1 - Math.exp(-dt * 7));
+      this.layoutMirrorsForAspect(aspect, this.camera.fov);
+      this.renderRearviewMirrors(rig0.reverseMirrorTilt);
+    }
+
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, w, h);
+    if (Math.abs(this.camera.aspect - aspect) > 0.001) {
+      this.camera.aspect = aspect;
+      this.camera.updateProjectionMatrix();
+    }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Renders true dual-player split-screen ('side' = left/right, 'stack' = top/bottom)
+   * inside a single shared WebGL context with zero duplicated track geometry.
+   * Both P1 and P2 get independent cameras, cockpit accent colors, in-dash displays,
+   * live 3D rearview/side mirrors, and see each other's full 3D GT car on track!
+   */
+  public renderSplitScreen(
+    p1: SplitPlayerFrame,
+    p2: SplitPlayerFrame,
+    layout: SplitLayout,
+    nowMs: number,
+    aiCars: AiCarState[] = [],
+    trafficLightColor?: TrafficLightPhase
+  ): void {
+    if (this.disposed) return;
+    const dt =
+      this.lastRenderMs > 0 ? clamp((nowMs - this.lastRenderMs) / 1000, 0.001, 0.05) : 1 / 60;
+    this.lastRenderMs = nowMs;
+
+    if (trafficLightColor && this.trafficLightMats.length > 0) {
+      this.applyTrafficLightColor(trafficLightColor);
+    }
+
+    // Update shared overhead start/finish gantry 5-light sequence from P1 countdown
+    for (let i = 0; i < this.gantryLightMats.length; i++) {
+      const mat = this.gantryLightMats[i];
+      if (p1.state.countdownLights === -1) {
+        mat.color.set('#10b981');
+        mat.emissive.set('#10b981');
+        mat.emissiveIntensity = 3.0;
+      } else if (i < p1.state.countdownLights) {
+        mat.color.set('#ef4444');
+        mat.emissive.set('#ef4444');
+        mat.emissiveIntensity = 3.0;
+      } else {
+        mat.color.set('#1e293b');
+        mat.emissive.set('#0f172a');
+        mat.emissiveIntensity = 0.05;
+      }
+    }
+
+    // Drift smoke emitted from whichever car is sliding harder (shared lightweight pool)
+    this.updateSmoke(
+      p2.state.slipRatio > p1.state.slipRatio ? p2.state : p1.state,
+      dt,
+      nowMs
+    );
+
+    const w = Math.max(2, this.container.clientWidth);
+    const h = Math.max(2, this.container.clientHeight);
+    const halfW = Math.floor(w / 2);
+    const halfH = Math.floor(h / 2);
+
+    const p1Rect =
+      layout === 'side'
+        ? { x: 0, y: 0, w: halfW, h }
+        : { x: 0, y: h - halfH, w, h: halfH }; // WebGL y=0 is bottom! P1 on TOP
+    const p2Rect =
+      layout === 'side'
+        ? { x: halfW, y: 0, w: w - halfW, h }
+        : { x: 0, y: 0, w, h: h - halfH }; // P2 on BOTTOM
+
+    const p1Visual = playerFrameToVisualCar(p1);
+    const p2Visual = playerFrameToVisualCar(p2);
+
+    const renderPlayerView = (
+      ego: SplitPlayerFrame,
+      rivalVisual: AiCarState,
+      rect: { x: number; y: number; w: number; h: number }
+    ) => {
+      const state = ego.state;
+      const rig = this.rigStates[ego.slot - 1];
+      const aspect = Math.max(0.3, rect.w / Math.max(1, rect.h));
+
+      // Show AI cars PLUS the other human player's full 3D GT car with floating P1/P2 tag!
+      this.syncAiCars([...aiCars, rivalVisual]);
+
+      // Apply player's signature livery accent color (P1 Orange #f97316 / P2 Cyan #06b6d4)
+      if (this.playerAccentMat) {
+        this.playerAccentMat.color.set(ego.accentColor);
+      }
+
+      // Move ego car root & chassis tilt
+      this.carRoot.visible = true;
+      this.carRoot.position.set(state.x, state.y + state.suspensionBump, state.z);
+      this.carRoot.rotation.set(0, state.heading, 0);
+      this.chassisTilt.rotation.x = -Math.atan(state.projection.slope) - state.pitchRad;
+      this.chassisTilt.rotation.z = -state.rollRad;
+      this.wheelPivot.rotation.z = state.steerVisual * 2.16;
+
+      this.cockpitGroup.visible = ego.cameraMode === 'cockpit';
+      this.exteriorGroup.visible = ego.cameraMode !== 'cockpit';
+
+      for (const wh of this.playerWheels) {
+        if (wh.isFront) wh.steerPivot.rotation.y = -state.wheelAngleRad * 1.18;
+        wh.spinGroup.rotation.x = state.wheelSpinRad;
+      }
+
+      const brakeGlow = ego.brakeInput > 0.08 ? 3.1 : this.track.theme.isNight ? 0.9 : 0.38;
+      for (const mat of this.brakeLightMats) mat.emissiveIntensity = brakeGlow;
+
+      const flameIntensity = clamp(
+        state.shiftKick * 1.2 +
+          state.slipstream * 0.75 * ego.throttleInput +
+          (ego.throttleInput > 0.85 && state.speedKmh > 15 && state.speedKmh < 85 ? 0.35 : 0),
+        0,
+        1.3
+      );
+      const flicker = 0.82 + Math.sin(nowMs * 0.09) * 0.25;
+      for (const flame of this.exhaustFlames) {
+        flame.visible = flameIntensity > 0.14 && ego.cameraMode !== 'cockpit';
+        if (flame.visible) {
+          flame.scale.set(
+            0.7 + flameIntensity * 0.35,
+            0.7 + flameIntensity * 0.35,
+            (0.45 + flameIntensity * 1.05) * flicker
+          );
+        }
+      }
+
+      if (ego.cameraMode === 'cockpit') {
+        this.drawDashCanvas(state, `P${ego.slot}`, ego.accentColor);
+      }
+
+      // Anchor shadow frustum & sky dome to active ego player
+      const [sdx, sdy, sdz] = this.track.theme.sunDir;
+      this.sunLight.position.set(
+        state.x + sdx * 150,
+        state.y + Math.max(48, sdy * 180),
+        state.z + sdz * 150
+      );
+      this.sunLight.target.position.set(state.x, state.y, state.z);
+      if (this.skyDome) {
+        this.skyDome.position.set(state.x, 0, state.z);
+      }
+
+      const speedFrac = clamp(state.speedKmh / 235, 0, 1);
+      const fovBoost = state.slipstream * 3.6 + state.shiftKick * 1.3;
+      const absJitter = state.absActive ? Math.sin(nowMs * 0.095) * 0.011 : 0;
+      const shakeMag = state.cameraShake * 0.09;
+      const shakeX =
+        (Math.sin(nowMs * 0.075) + Math.cos(nowMs * 0.13)) * 0.5 * shakeMag + absJitter * 0.5;
+      const shakeY = Math.cos(nowMs * 0.095) * shakeMag + absJitter;
+
+      const targetLookLead = clamp(state.steerVisual * 0.9 + state.driftAngleRad * 2.0, -1.5, 1.5);
+      rig.cockpitLookLag += (targetLookLead - rig.cockpitLookLag) * (1 - Math.exp(-dt * 9));
+
+      // Slightly wider vertical FOV in narrow side-by-side split-screen so peripheral vision stays generous
+      const narrowFovBonus = aspect < 1.25 ? clamp((1.25 - aspect) * 20, 0, 11) : 0;
+
+      if (ego.cameraMode === 'cockpit') {
+        const targetFov = 64 + narrowFovBonus + speedFrac * 15 + fovBoost;
+        rig.fov += (targetFov - rig.fov) * (1 - Math.exp(-dt * 8));
+        this.camera.fov = rig.fov;
+        this.camera.aspect = aspect;
+        this.camera.updateProjectionMatrix();
+
+        const headLatG = clamp(-state.gLat * 0.03, -0.05, 0.05);
+        const headLongG = clamp(-state.gLong * 0.032, -0.05, 0.045);
+        const localEye = new THREE.Vector3(
+          -rig.cockpitLookLag * 0.048 + headLatG + shakeX,
+          1.145 + shakeY * 0.65 - state.pitchRad * 0.38 + state.suspensionHeave * 0.32,
+          -0.18 - state.shiftKick * 0.028 + headLongG
+        );
+        const localLook = new THREE.Vector3(
+          -rig.cockpitLookLag * 1.75,
+          1.01 - state.pitchRad * 1.4,
+          18.0
+        );
+        this.carRoot.updateMatrixWorld(true);
+        const worldEye = localEye.applyMatrix4(this.chassisTilt.matrixWorld);
+        const worldLook = localLook.applyMatrix4(this.chassisTilt.matrixWorld);
+        this.camera.position.copy(worldEye);
+        this.camera.up.set(0, 1, 0);
+        this.camera.lookAt(worldLook);
+        this.camera.rotateZ(-state.rollRad * 0.48);
+
+        // Render live 3D center + side mirrors right before drawing this player's viewport!
+        const targetRevTilt = state.gear === 'R' ? 1 : 0;
+        rig.reverseMirrorTilt +=
+          (targetRevTilt - rig.reverseMirrorTilt) * (1 - Math.exp(-dt * 7));
+        this.layoutMirrorsForAspect(aspect, rig.fov);
+        this.renderRearviewMirrors(rig.reverseMirrorTilt);
+      } else if (ego.cameraMode === 'hood') {
+        const targetFov = 67 + narrowFovBonus + speedFrac * 16 + fovBoost;
+        rig.fov += (targetFov - rig.fov) * (1 - Math.exp(-dt * 8));
+        this.camera.fov = rig.fov;
+        this.camera.aspect = aspect;
+        this.camera.updateProjectionMatrix();
+
+        this.carRoot.updateMatrixWorld(true);
+        const worldEye = new THREE.Vector3(
+          -rig.cockpitLookLag * 0.04 + shakeX,
+          1.17 + shakeY,
+          0.78 - state.shiftKick * 0.02
+        ).applyMatrix4(this.chassisTilt.matrixWorld);
+        const worldLook = new THREE.Vector3(
+          -rig.cockpitLookLag * 1.35,
+          0.94 - state.pitchRad * 1.1,
+          22
+        ).applyMatrix4(this.chassisTilt.matrixWorld);
+        this.camera.position.copy(worldEye);
+        this.camera.up.set(0, 1, 0);
+        this.camera.lookAt(worldLook);
+        this.camera.rotateZ(-state.rollRad * 0.35);
+      } else {
+        const targetFov = 60 + narrowFovBonus * 0.8 + speedFrac * 17 + fovBoost;
+        rig.fov += (targetFov - rig.fov) * (1 - Math.exp(-dt * 7.5));
+        this.camera.fov = rig.fov;
+        this.camera.aspect = aspect;
+        this.camera.updateProjectionMatrix();
+
+        const camHeading =
+          state.forwardSpeed > 6 ? state.heading + state.driftAngleRad * 0.58 : state.heading;
+        const fx = Math.sin(camHeading);
+        const fz = Math.cos(camHeading);
+        const rx = -fz;
+        const rz = fx;
+        const targetSway = clamp(state.yawRate * 0.62 - state.lateralSpeed * 0.08, -1.05, 1.05);
+        rig.chaseSway += (targetSway - rig.chaseSway) * (1 - Math.exp(-dt * 5.8));
+
+        const followDist = 5.85 + speedFrac * 1.45 + state.shiftKick * 0.25;
+        const desiredPos = new THREE.Vector3(
+          state.x - fx * followDist - rx * rig.chaseSway + shakeX * 2.2,
+          state.y + 2.38 - speedFrac * 0.14 + shakeY * 1.5,
+          state.z - fz * followDist - rz * rig.chaseSway
+        );
+        const desiredLook = new THREE.Vector3(
+          state.x + Math.sin(state.heading) * 11.5 + rx * state.steerVisual * 0.9,
+          state.y + 1.04 - state.projection.slope * 2.0,
+          state.z + Math.cos(state.heading) * 11.5 + rz * state.steerVisual * 0.9
+        );
+        if (!rig.chaseInitialized) {
+          rig.chasePos.copy(desiredPos);
+          rig.chaseLook.copy(desiredLook);
+          rig.chaseInitialized = true;
+        } else {
+          rig.chasePos.lerp(desiredPos, 1 - Math.exp(-dt * (8.5 + speedFrac * 3.5)));
+          rig.chaseLook.lerp(desiredLook, 1 - Math.exp(-dt * 14));
+        }
+        this.camera.position.copy(rig.chasePos);
+        this.camera.up.set(0, 1, 0);
+        this.camera.lookAt(rig.chaseLook);
+        this.camera.rotateZ(-state.rollRad * 0.28);
+      }
+
+      this.updateRain(dt * 0.5, this.camera.position.x, this.camera.position.y, this.camera.position.z);
+
+      this.renderer.setRenderTarget(null);
+      this.renderer.setViewport(rect.x, rect.y, rect.w, rect.h);
+      this.renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+      this.renderer.setScissorTest(true);
+      this.renderer.render(this.scene, this.camera);
+    };
+
+    renderPlayerView(p1, p2Visual, p1Rect);
+    renderPlayerView(p2, p1Visual, p2Rect);
+
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, w, h);
   }
 
   private initSmokePool(): void {
@@ -1325,7 +1881,7 @@ export class RaceScene {
     return { id: car.profile.id, root, tilt, wheels, brakeMats, badgeTex };
   }
 
-  private drawDashCanvas(state: VehicleState): void {
+  private drawDashCanvas(state: VehicleState, playerTag?: string, accentHex?: string): void {
     const ctx = this.dashCtx;
     ctx.fillStyle = '#090d14';
     ctx.fillRect(0, 0, 512, 192);
@@ -1334,12 +1890,24 @@ export class RaceScene {
       state.slipstream > 0.25
         ? '#38bdf8'
         : state.slipRatio > 0.35
-          ? '#f97316'
+          ? (accentHex ?? '#f97316')
           : state.surface === 'runoff'
             ? '#f59e0b'
-            : '#1e293b';
+            : accentHex
+              ? accentHex
+              : '#1e293b';
     ctx.lineWidth = 6;
     ctx.strokeRect(3, 3, 506, 186);
+
+    if (playerTag) {
+      ctx.fillStyle = accentHex ?? '#f97316';
+      ctx.fillRect(16, 148, 56, 28);
+      ctx.fillStyle = '#090d14';
+      ctx.font = 'bold 20px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(playerTag, 44, 169);
+      ctx.textAlign = 'left';
+    }
 
     const bars = 20;
     const rpmFrac = clamp((state.rpm - 900) / (state.maxRpm - 900), 0, 1);
@@ -2137,6 +2705,7 @@ export class RaceScene {
       roughness: 0.26,
       metalness: 0.28,
     });
+    this.playerAccentMat = paintOrange;
     const carbonMat = new THREE.MeshStandardMaterial({
       color: '#141922',
       roughness: 0.62,
@@ -2172,9 +2741,48 @@ export class RaceScene {
       fender.rotation.x = 0.045;
       this.cockpitGroup.add(fender);
 
-      const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.1, 0.12), paintOrange);
-      mirror.position.set(side * 0.99, 0.99, 0.72);
-      this.cockpitGroup.add(mirror);
+      // REAL-TIME 3D Left (+1) / Right (-1) Exterior Wing Mirrors!
+      const sideGroup = new THREE.Group();
+      sideGroup.position.set(side * 0.9, 1.03, 0.96);
+      sideGroup.rotation.y = side * 0.2;
+
+      const shell = new THREE.Mesh(new THREE.BoxGeometry(0.268, 0.164, 0.056), paintOrange);
+      shell.position.set(0, 0, 0.024);
+      const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.252, 0.148, 0.022), carbonMat);
+      bezel.position.set(0, 0, 0.002);
+      const signalLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.022, 0.105, 0.012),
+        new THREE.MeshBasicMaterial({ color: '#fbbf24' })
+      );
+      signalLed.position.set(side * 0.125, 0, -0.006);
+
+      const rt = side > 0 ? this.mirrorLeftRT : this.mirrorRightRT;
+      const glassMat = new THREE.MeshBasicMaterial({
+        map: rt.texture,
+        color: '#ffffff',
+        toneMapped: true,
+      });
+      const glass = new THREE.Mesh(createMirroredPlaneGeometry(0.228, 0.13), glassMat);
+      glass.position.set(0, 0, -0.011);
+      glass.rotation.y = Math.PI; // face driver (-Z)
+
+      // Outer door mounting arm (auto-hidden when tucked inside pillar on narrow split-screen)
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.042, 0.045), carbonMat);
+      arm.position.set(-side * 0.16, -0.048, 0.015);
+      arm.rotation.z = side * 0.24;
+
+      sideGroup.add(shell, bezel, signalLed, glass, arm);
+      this.cockpitGroup.add(sideGroup);
+
+      if (side > 0) {
+        this.leftMirrorGroup = sideGroup;
+        this.leftMirrorArm = arm;
+        this.mirrorLeftGlassMat = glassMat;
+      } else {
+        this.rightMirrorGroup = sideGroup;
+        this.rightMirrorArm = arm;
+        this.mirrorRightGlassMat = glassMat;
+      }
     }
 
     const dashDeck = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.24, 0.66), carbonMat);
@@ -2205,19 +2813,43 @@ export class RaceScene {
       pillar.rotation.z = side * 0.15;
       this.cockpitGroup.add(pillar);
     }
-    const header = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.075, 0.12), carbonMat);
-    header.position.set(0, 1.54, 0.22);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.07, 0.12), carbonMat);
+    header.position.set(0, 1.515, 0.34);
     this.cockpitGroup.add(header);
 
-    const rvMirror = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.025), carbonMat);
-    rvMirror.position.set(0, 1.47, 0.28);
-    const rvGlass = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.25, 0.044),
-      new THREE.MeshStandardMaterial({ color: '#7ea8cc', roughness: 0.15, metalness: 0.7 })
-    );
-    rvGlass.position.set(0, 1.47, 0.265);
-    rvGlass.rotation.y = Math.PI;
-    this.cockpitGroup.add(rvMirror, rvGlass);
+    // REAL-TIME 3D Center Interior Rearview Mirror (clearly inside upper windshield FOV!)
+    const centerGroup = new THREE.Group();
+    centerGroup.position.set(0, 1.385, 0.46);
+
+    const rvStalk = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 0.145, 8), carbonMat);
+    rvStalk.position.set(0, 0.088, -0.045);
+    rvStalk.rotation.x = 0.68;
+
+    const rvMirror = new THREE.Mesh(new THREE.BoxGeometry(0.376, 0.112, 0.028), carbonMat);
+    rvMirror.position.set(0, 0, 0.012);
+    const rvTrim = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.098, 0.012), metalMat);
+    rvTrim.position.set(0, 0, 0.0);
+
+    const rvGlassMat = new THREE.MeshBasicMaterial({
+      map: this.mirrorCenterRT.texture,
+      color: '#ffffff',
+      toneMapped: true,
+    });
+    const rvGlass = new THREE.Mesh(createMirroredPlaneGeometry(0.344, 0.088), rvGlassMat);
+    rvGlass.position.set(0, 0, -0.008);
+    rvGlass.rotation.y = Math.PI; // face driver (-Z)
+
+    // Tiny status LED (green = normal rear view, amber = R-gear side mirrors auto-tilted down!)
+    const rvLedMat = new THREE.MeshBasicMaterial({ color: '#10b981' });
+    const rvLed = new THREE.Mesh(new THREE.PlaneGeometry(0.018, 0.006), rvLedMat);
+    rvLed.position.set(0, -0.051, -0.007);
+    rvLed.rotation.y = Math.PI;
+
+    centerGroup.add(rvStalk, rvMirror, rvTrim, rvGlass, rvLed);
+    this.cockpitGroup.add(centerGroup);
+    this.centerMirrorGroup = centerGroup;
+    this.mirrorCenterGlassMat = rvGlassMat;
+    this.mirrorReverseBadge = rvLedMat;
 
     const column = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, 0.26, 12), carbonMat);
     column.rotation.x = Math.PI / 2 - 0.16;
@@ -2752,6 +3384,9 @@ export class RaceScene {
     for (const tex of this.worldTextures) tex.dispose();
     for (const vis of this.aiVisuals.values()) vis.badgeTex.dispose();
     this.dashTexture.dispose();
+    this.mirrorCenterRT.dispose();
+    this.mirrorLeftRT.dispose();
+    this.mirrorRightRT.dispose();
     this.sharedTireGeom.dispose();
     this.sharedRimGeom.dispose();
     this.sharedSpokeGeom.dispose();
