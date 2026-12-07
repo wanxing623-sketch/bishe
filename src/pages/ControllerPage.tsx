@@ -279,13 +279,13 @@ export const ControllerPage: React.FC = () => {
           setTelemetry(pkt);
           if (pkt.event) {
             haptics.triggerEvent(pkt.event, pkt.intensity ?? 0.7);
-            if (pkt.event === 'collision') {
+            if (pkt.event === 'collision' || pkt.event === 'penalty' || pkt.event === 'rollback') {
               setEdgeFlash('collision');
               window.setTimeout(() => setEdgeFlash('none'), 220);
-            } else if (pkt.event === 'curb') {
+            } else if (pkt.event === 'curb' || pkt.event === 'abs') {
               setEdgeFlash('curb');
-              window.setTimeout(() => setEdgeFlash('none'), 120);
-            } else if (pkt.event === 'lap' || pkt.event === 'finish') {
+              window.setTimeout(() => setEdgeFlash('none'), 110);
+            } else if (pkt.event === 'lap' || pkt.event === 'finish' || pkt.event === 'pass') {
               setEdgeFlash('lap');
               window.setTimeout(() => setEdgeFlash('none'), 350);
             }
@@ -431,6 +431,18 @@ export const ControllerPage: React.FC = () => {
       t: Date.now(),
       gearMode: gearModeRef.current,
       action,
+    });
+  }, []);
+
+  const handleAnswerRemoteQuiz = useCallback((idx: number) => {
+    haptics.unlockAudio();
+    haptics.tap();
+    linkRef.current?.sendControl({
+      steer: 0,
+      throttle: 0,
+      brake: 0,
+      t: Date.now(),
+      quizAnswer: idx,
     });
   }, []);
 
@@ -911,17 +923,58 @@ export const ControllerPage: React.FC = () => {
           </span>
         </div>
 
-        {/* Lap & Live AI Rank mini readout */}
-        <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono text-slate-300">
-          {telemetry.totalCars && telemetry.totalCars > 1 && telemetry.pos && (
-            <span className="rounded-md bg-orange-500/20 border border-orange-400/40 px-1.5 py-0.5 text-[10px] font-black text-orange-300">
-              P{telemetry.pos}/{telemetry.totalCars}
+        {/* Lap / Exam Score / Slope / G-Force mini readout */}
+        <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono text-slate-300 min-w-0">
+          {telemetry.examScore !== undefined ? (
+            <>
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-black border ${
+                  telemetry.examScore >= 90
+                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                    : telemetry.examScore >= 80
+                      ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                      : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                }`}
+              >
+                {telemetry.examScore}分
+              </span>
+              {telemetry.examHint && (
+                <span className="hidden lg:inline font-sans text-[10px] text-cyan-200 truncate max-w-[200px]">
+                  {telemetry.examHint}
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              {telemetry.totalCars && telemetry.totalCars > 1 && telemetry.pos && (
+                <span className="rounded-md bg-orange-500/20 border border-orange-400/40 px-1.5 py-0.5 text-[10px] font-black text-orange-300">
+                  P{telemetry.pos}/{telemetry.totalCars}
+                </span>
+              )}
+              <span>
+                L{telemetry.lap ?? 1}/{telemetry.totalLaps ?? 3}
+              </span>
+              <span className="text-amber-300 font-bold">{formatLapTime(telemetry.lapMs)}</span>
+            </>
+          )}
+          {telemetry.slopePct !== undefined && Math.abs(telemetry.slopePct) >= 2 && (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                telemetry.slopePct > 0
+                  ? 'bg-amber-500/18 text-amber-300'
+                  : 'bg-cyan-500/18 text-cyan-300'
+              }`}
+            >
+              {telemetry.slopePct > 0 ? '↗' : '↘'}
+              {telemetry.slopePct > 0 ? '+' : ''}
+              {telemetry.slopePct.toFixed(1)}%
             </span>
           )}
-          <span>
-            L{telemetry.lap ?? 1}/{telemetry.totalLaps ?? 3}
-          </span>
-          <span className="text-amber-300 font-bold">{formatLapTime(telemetry.lapMs)}</span>
+          {telemetry.gLat !== undefined && telemetry.gLong !== undefined && (
+            <span className="hidden md:inline text-[10px] text-slate-400 tabular-nums">
+              {Math.hypot(telemetry.gLat, telemetry.gLong).toFixed(1)}G
+            </span>
+          )}
         </div>
 
         {/* Utility buttons */}
@@ -1616,6 +1669,39 @@ export const ControllerPage: React.FC = () => {
             >
               断开并更换房间码
             </button>
+          </div>
+        </div>
+      )}
+      {/* Remote Subject 4 Safety Scenario Quiz Overlay (triggered when host hits a quiz gate!) */}
+      {telemetry.quiz && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-3 bg-slate-950/88 backdrop-blur-md">
+          <div className="w-full max-w-xl rounded-2xl bg-[#0d1624] border border-cyan-400/50 p-4 shadow-2xl space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="rounded-full bg-cyan-500/20 border border-cyan-400/40 px-2.5 py-0.5 font-extrabold text-cyan-200">
+                🎓 科目四远程情景答题
+              </span>
+              <span className="font-mono text-slate-400">
+                第 {telemetry.quiz.index + 1}/{telemetry.quiz.total} 题
+              </span>
+            </div>
+            <div className="text-sm font-black text-white leading-snug">
+              {telemetry.quiz.title}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+              {telemetry.quiz.options.map((opt, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => handleAnswerRemoteQuiz(idx)}
+                  className="flex items-center gap-2 rounded-xl bg-slate-900 active:bg-cyan-500/30 border border-white/15 active:border-cyan-400 px-3 py-2.5 text-left text-xs font-bold text-slate-100 cursor-pointer"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-cyan-500/25 font-mono text-[11px] font-black text-cyan-200">
+                    {['A', 'B', 'C', 'D'][idx] ?? idx + 1}
+                  </span>
+                  <span className="leading-tight">{opt}</span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}

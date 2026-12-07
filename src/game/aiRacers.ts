@@ -150,13 +150,13 @@ export class AiRaceManager {
     const clampedCount = clamp(Math.round(aiCount), 0, AI_RACER_PROFILES.length);
     this.cars = [];
 
+    const isExamTraffic = this.track.category === 'exam';
     const laneSpread = Math.min(3.3, this.track.halfRoadWidth * 0.44);
-    // Start gantry is at s = 0; place pole slightly ahead (s = -6m? actually player is placed behind grid)
     for (let i = 0; i < clampedCount; i++) {
       const profile = AI_RACER_PROFILES[i];
-      // Put faster AI slightly ahead on staggered 2-wide grid
-      const distFromLine = -8 - i * 8.2;
-      const side = i % 2 === 0 ? -1 : 1;
+      // On driving exam tracks, space civil traffic naturally along the road ahead!
+      const distFromLine = isExamTraffic ? 55 + i * 240 : -8 - i * 8.2;
+      const side = isExamTraffic ? (i % 2 === 0 ? -0.85 : 0.72) : i % 2 === 0 ? -1 : 1;
       const lat = side * laneSpread;
       const sp = sampleTrackAtS(this.track, this.track.totalLength + distFromLine);
       this.cars.push({
@@ -166,7 +166,7 @@ export class AiRaceManager {
         lateral: lat,
         targetLateral: profile.preferredLane * (this.track.halfRoadWidth - 2.1),
         lateralVel: 0,
-        speed: 0,
+        speed: isExamTraffic ? 10 : 0,
         heading: sp.heading,
         slope: sp.slope,
         rollRad: 0,
@@ -187,7 +187,7 @@ export class AiRaceManager {
 
   /** Computes clean starting slot behind AI grid so player never spawns overlapping a rival. */
   public getPlayerGridOffset(): { distFromLine: number; lateral: number } {
-    if (this.cars.length === 0) {
+    if (this.cars.length === 0 || this.track.category === 'exam') {
       return { distFromLine: -11, lateral: 0 };
     }
     const lastIdx = this.cars.length;
@@ -249,17 +249,20 @@ export class AiRaceManager {
       const cornerGrip = 15.8 * (0.94 + car.profile.skill * 0.12);
       const cornerCap = maxK > 0.0018 ? Math.sqrt(cornerGrip / maxK) : 72;
 
-      // Base top speed scaled slightly below player's ~67 m/s top speed so skilled players can overtake!
-      let baseTop = 55.5 * car.profile.skill;
+      // Base top speed: race pace on circuits, realistic steady legal traffic pace on driving-exam roads!
+      const isExamTraffic = this.track.category === 'exam';
+      const paceScale = this.track.aiSpeedScale ?? 1.0;
+      let baseTop = (isExamTraffic ? 31.0 : 55.5) * car.profile.skill * (isExamTraffic ? 1 : paceScale);
+      if (isExamTraffic) {
+        baseTop = (10.5 + car.profile.skill * 4.2); // calm 38~52 km/h urban civil cars
+      }
 
-      // Gentle elastic rubber-banding keeps races exciting & pack close without cheating wildly
-      if (!car.finished && playerState.phase === 'racing') {
+      // Gentle elastic rubber-banding keeps races exciting (disabled for calm exam traffic)
+      if (!isExamTraffic && !car.finished && playerState.phase === 'racing') {
         const deltaAhead = car.totalDist - playerTotalDist;
         if (deltaAhead > 95) {
-          // AI far ahead eases off subtly so player stays in the battle
           baseTop *= clamp(1 - (deltaAhead - 95) / 850, 0.82, 1.0);
         } else if (deltaAhead < -95) {
-          // AI far behind pushes harder to keep pressure on
           baseTop *= clamp(1 + (-deltaAhead - 95) / 720, 1.0, 1.13);
         }
       }

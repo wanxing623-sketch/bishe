@@ -48,7 +48,15 @@ export interface VehicleState {
   rollRad: number; // cornering body roll
   shiftKick: number; // 0..1 brief exhaust pop / shift impulse glow
   slipstream: number; // 0..1 active draft boost strength
-  suspensionBump: number; // vertical rumble & micro-heave offset (m)
+  /** Real-world physics telemetry: 3-axis G-forces, slope%, normal load & ABS */
+  gLong: number; // + accel push back, - braking forward G
+  gLat: number; // + right cornering G, - left
+  gVert: number; // 1.0 = flat 1G, <1 = crest unloading, >1 = valley compression
+  normalLoad: number; // 0.58..1.42 dynamic tire normal load factor
+  slopePct: number; // signed road grade % (+ uphill, - downhill)
+  absActive: boolean; // ABS anti-lock pulsing under hard braking
+  suspensionHeave: number; // vertical spring compression/extension (m)
+  suspensionBump: number; // vertical rumble, road grain & ABS vibration offset (m)
   cameraShake: number; // 0..1 collision impact shake
   surface: 'asphalt' | 'curb' | 'runoff';
   wrongWay: boolean;
@@ -91,6 +99,7 @@ export class VehiclePhysics {
   private reverseHoldTimer = 0;
   private bumpPhase = 0;
   private roadPhase = 0;
+  private absCooldown = 0;
 
   constructor(track: TrackDefinition, totalLaps = 3, grid?: GridPlacement) {
     this.track = track;
@@ -140,6 +149,13 @@ export class VehiclePhysics {
       rollRad: 0,
       shiftKick: 0,
       slipstream: 0,
+      gLong: 0,
+      gLat: 0,
+      gVert: 1.0,
+      normalLoad: 1.0,
+      slopePct: Math.round(proj.slope * 1000) / 10,
+      absActive: false,
+      suspensionHeave: 0,
       suspensionBump: 0,
       cameraShake: 0,
       surface: 'asphalt',
@@ -194,6 +210,12 @@ export class VehiclePhysics {
     this.state.slipRatio = 0;
     this.state.pitchRad = 0;
     this.state.rollRad = 0;
+    this.state.gLong = 0;
+    this.state.gLat = 0;
+    this.state.gVert = 1.0;
+    this.state.normalLoad = 1.0;
+    this.state.absActive = false;
+    this.state.suspensionHeave = 0;
     this.state.wrongWay = false;
     this.state.gearIndex = 1;
     this.state.gearMode = 'D';
@@ -288,15 +310,19 @@ export class VehiclePhysics {
     const activeThrottle = st.phase === 'finished' ? 0 : throttleIn;
     const activeBrake = st.phase === 'finished' ? Math.max(0.35, brakeIn) : brakeIn;
 
-    // Smart auto-reverse: explicit 'R' mode OR holding brake while stopped
+    // Smart auto-reverse: explicit 'R' mode OR holding brake while stopped.
+    // On steep uphill slopes (>3.2%) or driving-exam stop-holds, foot brake holds steady
+    // (use Shift / mobile R button for explicit reversing on hills & parking tests!).
     let effectiveMode: 'D' | 'R' = rawInput.gearMode;
+    const allowAutoReverse =
+      st.projection.slope <= 0.032 && this.track.category !== 'exam';
     if (effectiveMode === 'D') {
-      if (st.forwardSpeed < 0.6 && activeBrake > 0.45 && activeThrottle < 0.1) {
+      if (allowAutoReverse && st.forwardSpeed < 0.6 && activeBrake > 0.45 && activeThrottle < 0.1) {
         this.reverseHoldTimer += dt;
         if (this.reverseHoldTimer > 0.3) {
           effectiveMode = 'R';
         }
-      } else if (activeThrottle > 0.1 || st.forwardSpeed > 1.0) {
+      } else if (!allowAutoReverse || activeThrottle > 0.1 || st.forwardSpeed > 1.0) {
         this.reverseHoldTimer = 0;
       }
     } else {
@@ -316,28 +342,42 @@ export class VehiclePhysics {
     const absSpeed = Math.abs(vFwd);
     const prevSurface = st.surface;
 
-    // Surface properties
+    // Surface properties + dynamic vertical load over crests & dips (real normal force physics!)
     const isRunoff = st.surface === 'runoff';
     const isCurb = st.surface === 'curb';
-    const gripScale = isRunoff ? 0.66 : isCurb ? 0.94 : 1.0;
+    const vVertAccel = vFwd * vFwd * st.projection.verticalCurvature;
+    const rawLoad = clamp(1 + vVertAccel / 9.81, 0.58, 1.42);
+    st.normalLoad += (rawLoad - st.normalLoad) * (1 - Math.exp(-dt * 10));
+    st.gVert = Math.round(st.normalLoad * 100) / 100;
+
+    const loadGrip = 0.72 + 0.28 * Math.sqrt(st.normalLoad);
+    const baseRoadGrip = this.track.surfaceGrip ?? 1.0;
+    const gripScale = (isRunoff ? 0.64 : isCurb ? 0.93 : 1.0) * baseRoadGrip * loadGrip;
     const rollingDrag = isRunoff ? 0.12 : isCurb ? 0.024 : 0.013;
+
+    // Gentle low-speed precision throttle curve on Subject 2 tight parking test track
+    const isParkingExam = this.track.id === 'kemu2';
+    const shapedThrottle = isParkingExam
+      ? activeThrottle * (0.42 + 0.58 * activeThrottle)
+      : activeThrottle;
 
     // Longitudinal acceleration — punchier GT torque curve + aerodynamic slipstream tow!
     let accelFwd = 0;
+    let absTriggered = false;
     if (effectiveMode === 'R') {
-      const revCmd = rawInput.gearMode === 'R' ? activeThrottle : activeBrake;
-      const stopCmd = rawInput.gearMode === 'R' ? activeBrake : activeThrottle;
+      const revCmd = rawInput.gearMode === 'R' ? shapedThrottle : activeBrake;
+      const stopCmd = rawInput.gearMode === 'R' ? activeBrake : shapedThrottle;
       if (vFwd > 0.5) {
-        accelFwd -= 28 * Math.max(revCmd, stopCmd);
+        accelFwd -= 28 * Math.max(revCmd, stopCmd) * gripScale;
       } else {
-        const revTop = 18.0; // ~65 km/h reverse
+        const revTop = isParkingExam ? 9.5 : 18.0;
         const revFactor = clamp(1 - Math.abs(vFwd) / revTop, 0, 1);
-        accelFwd -= revCmd * 13.5 * (0.38 + 0.62 * revFactor);
+        accelFwd -= revCmd * (isParkingExam ? 8.5 : 13.5) * (0.38 + 0.62 * revFactor);
         accelFwd += stopCmd * 22 * (vFwd < -0.1 ? 1 : 0);
       }
     } else {
       const draftBonus = 1 + st.slipstream * 0.085;
-      const maxSpeed = (isRunoff ? 38 : 66.8) * draftBonus; // ~240 km/h (up to ~260 km/h in slipstream!)
+      const maxSpeed = (isRunoff ? 38 : isParkingExam ? 26 : 66.8) * draftBonus;
       const speedFrac = clamp(Math.max(0, vFwd) / maxSpeed, 0, 1.15);
       const torqueCurve =
         speedFrac < 0.26
@@ -346,24 +386,49 @@ export class VehiclePhysics {
             ? 15.8 - (speedFrac - 0.26) * 13.2
             : Math.max(0, 10.4 * (1 - (speedFrac - 0.66) / 0.36));
 
-      accelFwd += activeThrottle * torqueCurve * (isRunoff ? 0.68 : 1.0) * draftBonus;
+      accelFwd +=
+        shapedThrottle *
+        torqueCurve *
+        (isRunoff ? 0.68 : isParkingExam ? 0.62 : 1.0) *
+        Math.min(1.08, gripScale) *
+        draftBonus;
 
-      // Crisp progressive braking
+      // Progressive braking + realistic ABS pulsation under heavy braking / wet roads!
       if (activeBrake > 0.01) {
-        if (vFwd > 0.2) {
+        const absSpeedThresh = baseRoadGrip < 0.88 ? 8.0 : 12.5;
+        if (vFwd > absSpeedThresh && activeBrake > 0.76) {
+          absTriggered = true;
+          const absPulse = 0.88 + 0.12 * Math.sin(this.roadPhase * 2.4);
+          accelFwd -= activeBrake * 30.5 * gripScale * absPulse;
+        } else if (vFwd > 0.15) {
           accelFwd -= activeBrake * 30.5 * gripScale;
-        } else if (vFwd < -0.2) {
-          accelFwd += activeBrake * 24 * gripScale;
+        } else if (vFwd < -0.15) {
+          accelFwd += activeBrake * 26 * gripScale;
         } else {
           vFwd = 0;
         }
       }
     }
 
-    // Slope gravity effect + aerodynamic drag (reduced in slipstream!) + rolling resistance
-    const slopeAccel = -st.projection.slope * 9.81 * 0.52;
+    st.absActive = absTriggered;
+    if (this.absCooldown > 0) this.absCooldown = Math.max(0, this.absCooldown - dt);
+    if (absTriggered && this.absCooldown <= 0) {
+      this.absCooldown = 0.12;
+      events.push({ event: 'abs', intensity: clamp((absSpeed - 8) / 38, 0.35, 0.95) });
+    }
+
+    // True slope gravity component: F_g = -m * g * sin(atan(slope))
+    const slopeAngle = Math.atan(st.projection.slope);
+    const holdingBrakeAtRest =
+      (effectiveMode === 'D' && activeBrake > 0.18 && absSpeed < 0.35) ||
+      (rawInput.gearMode === 'R' && activeBrake > 0.18 && activeThrottle < 0.05 && absSpeed < 0.35);
+    const slopeAccel = holdingBrakeAtRest ? 0 : -9.81 * Math.sin(slopeAngle) * 1.15;
+    const onSteepSlope = Math.abs(st.projection.slope) > 0.032;
+
     const aeroDrag = -0.00084 * (1 - st.slipstream * 0.22) * vFwd * Math.abs(vFwd);
-    const rollResist = -rollingDrag * vFwd * 4.2 - Math.sign(vFwd) * (absSpeed > 0.05 ? 0.3 : 0);
+    const rollResist =
+      -rollingDrag * vFwd * 4.2 -
+      Math.sign(vFwd) * (absSpeed > 0.05 ? (onSteepSlope ? 0.14 : 0.3) : 0);
 
     // Subtle scrubbing drag when sliding sideways aggressively
     const driftScrub = -Math.min(4.2, Math.abs(vLat) * 0.26) * Math.sign(vFwd);
@@ -376,11 +441,19 @@ export class VehiclePhysics {
     const prevVFwd = vFwd;
     vFwd += (accelFwd + slopeAccel + aeroDrag + rollResist + engineBrake + driftScrub) * dt;
 
-    if (effectiveMode === 'D' && prevVFwd >= 0 && vFwd < 0 && activeBrake > 0) {
+    // On flat ground stop smoothly without overshoot; on steep hills allow genuine gravity rollback when brake released!
+    if (effectiveMode === 'D' && prevVFwd >= 0 && vFwd < 0 && activeBrake > 0.08) {
       vFwd = 0;
     }
-    if (Math.abs(vFwd) < 0.08 && activeThrottle < 0.05 && activeBrake < 0.05) {
+    if (!onSteepSlope && Math.abs(vFwd) < 0.08 && activeThrottle < 0.05 && activeBrake < 0.05) {
       vFwd = 0;
+    }
+    if (holdingBrakeAtRest) {
+      vFwd = 0;
+    }
+    // Clamp unintentional rollback speed on steep hills to sensible gear drag speed
+    if (effectiveMode === 'D' && vFwd < -8.5) {
+      vFwd = -8.5;
     }
 
     // =========================================================================
@@ -528,27 +601,49 @@ export class VehiclePhysics {
       }
     }
 
-    // Expressive weight transfer (pitch squat/dive + cornering body roll + road micro-suspension)
+    // Expressive weight transfer (pitch squat/dive + cornering body roll + crest/dip spring heave + multi-layer vibration)
     const longAccel = (st.forwardSpeed - prevVFwd) / dt;
     const latAccel = st.forwardSpeed * st.yawRate;
-    const targetPitch = clamp(longAccel * 0.0029 + st.shiftKick * 0.014, -0.058, 0.048);
-    const targetRoll = clamp(latAccel * 0.0038 - st.lateralSpeed * 0.0035, -0.082, 0.082);
+
+    // Smooth real-world G-forces (+gLong = accel push back, +gLat = turning right lateral load)
+    const rawGLong = clamp(longAccel / 9.81 - Math.sin(slopeAngle) * 0.35, -2.5, 2.2);
+    const rawGLat = clamp(-latAccel / 9.81, -2.4, 2.4);
+    st.gLong += (rawGLong - st.gLong) * (1 - Math.exp(-dt * 12));
+    st.gLat += (rawGLat - st.gLat) * (1 - Math.exp(-dt * 12));
+    st.slopePct = Math.round(st.projection.slope * 1000) / 10;
+
+    // Spring heave compression in valley dips, rebound lift over hill crests
+    const targetHeave = clamp((1 - st.normalLoad) * 0.16, -0.075, 0.085);
+    st.suspensionHeave += (targetHeave - st.suspensionHeave) * (1 - Math.exp(-dt * 9.5));
+
+    const targetPitch = clamp(longAccel * 0.0031 + st.shiftKick * 0.016, -0.062, 0.052);
+    const targetRoll = clamp(latAccel * 0.004 - st.lateralSpeed * 0.0038, -0.086, 0.086);
     st.pitchRad += (targetPitch - st.pitchRad) * (1 - Math.exp(-dt * 11));
     st.rollRad += (targetRoll - st.rollRad) * (1 - Math.exp(-dt * 10));
 
-    if (st.speedKmh > 8 && (st.surface === 'curb' || st.surface === 'runoff')) {
-      const freq = st.surface === 'curb' ? 46 : 26;
-      const amp = st.surface === 'curb' ? 0.026 : 0.019;
+    // Multi-layer chassis vibration: engine harmonic + asphalt speed grain + ABS jitter + curb/runoff washboard
+    this.roadPhase += dt * (20 + clamp(st.speedKmh / 180, 0, 1.4) * 32);
+    const engineVib =
+      Math.sin(this.roadPhase * 2.1) *
+      (0.001 + clamp((st.rpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM), 0, 1) * 0.0022);
+    const absVib = st.absActive ? Math.sin(this.roadPhase * 3.8) * 0.011 : 0;
+
+    if (st.speedKmh > 6 && (st.surface === 'curb' || st.surface === 'runoff')) {
+      const freq = st.surface === 'curb' ? 48 : 28;
+      const amp = st.surface === 'curb' ? 0.028 : 0.021;
       this.bumpPhase += dt * freq * clamp(st.speedKmh / 80, 0.4, 1.9);
-      st.suspensionBump = Math.sin(this.bumpPhase) * amp;
-    } else if (st.speedKmh > 45) {
-      // Subtle high-speed asphalt texture breathing so chassis never feels frozen in vacuum
-      const spdFrac = clamp((st.speedKmh - 45) / 180, 0, 1);
-      this.roadPhase += dt * (18 + spdFrac * 24);
-      const micro = (Math.sin(this.roadPhase) * 0.65 + Math.cos(this.roadPhase * 1.73) * 0.35) * 0.0065 * spdFrac;
-      st.suspensionBump += (micro - st.suspensionBump) * (1 - Math.exp(-dt * 18));
+      st.suspensionBump = st.suspensionHeave + Math.sin(this.bumpPhase) * amp + absVib;
+    } else if (st.speedKmh > 30) {
+      const spdFrac = clamp((st.speedKmh - 30) / 195, 0, 1.1);
+      const grain =
+        (Math.sin(this.roadPhase) * 0.62 + Math.cos(this.roadPhase * 1.79) * 0.38) *
+        (0.0025 + 0.0075 * spdFrac * spdFrac);
+      const driftShudder = st.slipRatio > 0.25 ? Math.sin(this.roadPhase * 3.1) * 0.006 * st.slipRatio : 0;
+      const targetBump = st.suspensionHeave + grain + engineVib + absVib + driftShudder;
+      st.suspensionBump += (targetBump - st.suspensionBump) * (1 - Math.exp(-dt * 22));
     } else {
-      st.suspensionBump *= Math.exp(-dt * 15);
+      const targetBump = st.suspensionHeave + engineVib + absVib;
+      st.suspensionBump += (targetBump - st.suspensionBump) * (1 - Math.exp(-dt * 16));
     }
 
     // Automatic 6-speed gearbox & RPM calculation

@@ -7,7 +7,11 @@ export type TelemetryEvent =
   | 'lap'
   | 'finish'
   | 'countdown'
-  | 'offtrack';
+  | 'offtrack'
+  | 'abs'
+  | 'rollback'
+  | 'penalty'
+  | 'pass';
 
 export type TransportMode = 'ws' | 'webrtc-udp' | 'local-sim';
 
@@ -33,6 +37,16 @@ export interface ControlPacket {
   /** Optional sparse control keys (omitted during regular frames to keep payload < 80 bytes) */
   gearMode?: 'D' | 'R';
   action?: 'reset' | 'camera' | 'start';
+  /** Optional sparse answer index (0..3) for Subject 4 driving exam scenario quiz */
+  quizAnswer?: number;
+}
+
+export interface TelemetryQuizPrompt {
+  id: string;
+  index: number;
+  total: number;
+  title: string;
+  options: string[];
 }
 
 /**
@@ -58,6 +72,14 @@ export interface TelemetryPacket {
   pos?: number;
   totalCars?: number;
   trackName?: string;
+  /** Live road slope (%) & G-forces for realistic driving feedback */
+  slopePct?: number;
+  gLat?: number;
+  gLong?: number;
+  /** Live driving-exam state (科目二/科目三/科目四) */
+  examScore?: number;
+  examHint?: string;
+  quiz?: TelemetryQuizPrompt | null;
 }
 
 export interface SteeringConfig {
@@ -164,6 +186,14 @@ export function clampControlPacket(raw: Partial<ControlPacket>): ControlPacket {
   }
   if (raw.action === 'reset' || raw.action === 'camera' || raw.action === 'start') {
     pkt.action = raw.action;
+  }
+  if (
+    typeof raw.quizAnswer === 'number' &&
+    Number.isInteger(raw.quizAnswer) &&
+    raw.quizAnswer >= 0 &&
+    raw.quizAnswer <= 3
+  ) {
+    pkt.quizAnswer = raw.quizAnswer;
   }
   return pkt;
 }
