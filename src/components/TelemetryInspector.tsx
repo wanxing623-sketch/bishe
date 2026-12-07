@@ -89,7 +89,11 @@ export const TelemetryInspector: React.FC<TelemetryInspectorProps> = ({
       <div className="flex items-center justify-between text-[11px] bg-slate-950/60 rounded-xl px-3 py-1.5 border border-white/6">
         <span className="inline-flex items-center gap-1 text-sky-300 font-semibold">
           <Zap className="h-3 w-3" />
-          {metrics.transport === 'webrtc-udp' ? 'WebRTC DataChannel (UDP)' : 'WebSocket (NoDelay)'}
+          {metrics.transport === 'webrtc-udp'
+            ? 'WebRTC DataChannel (UDP)'
+            : metrics.transport === 'local-sim'
+              ? 'BroadcastChannel (本机模拟)'
+              : 'WebSocket (NoDelay)'}
         </span>
         <span className="text-slate-400">
           丢弃旧帧 <strong className="font-mono text-slate-200">{metrics.droppedLateFrames}</strong>

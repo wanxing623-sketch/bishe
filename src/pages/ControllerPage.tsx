@@ -31,6 +31,7 @@ import {
 import { SteeringPipeline } from '@shared/steeringMath';
 import { SteeringCurveChart } from '../components/SteeringCurveChart';
 import { LinkClient, type LinkMetrics } from '../net/linkClient';
+import { isStaticP2pMode } from '../net/runtimeMode';
 import { haptics } from '../sensors/haptics';
 import {
   SteeringMotionSensor,
@@ -56,6 +57,8 @@ const INITIAL_METRICS: LinkMetrics = {
   status: 'waiting',
   room: '',
   transport: 'ws',
+  staticMode: false,
+  signalingReady: false,
   rttMs: null,
   rttHistory: [],
   packetsPerSec: 0,
@@ -203,6 +206,7 @@ export const ControllerPage: React.FC = () => {
       roomCode: activeRoom,
       deviceLabel,
       enableWebRtcUpgrade: true,
+      preferLocalSim: startInSim,
       callbacks: {
         onMetrics: (m) => setMetrics(m),
         onPeerPaired: () => {
@@ -596,7 +600,8 @@ export const ControllerPage: React.FC = () => {
     setRoomInput(norm);
     if (!isValidRoomCode(norm)) return;
     setActiveRoom(norm);
-    const nextUrl = `${window.location.pathname}?room=${norm}${startInSim ? '&sim=1' : ''}`;
+    const modeParam = isStaticP2pMode() ? 'mode=controller&' : '';
+    const nextUrl = `${window.location.pathname}?${modeParam}room=${norm}${startInSim ? '&sim=1' : ''}`;
     window.history.replaceState({}, '', nextUrl);
   };
 
@@ -814,7 +819,11 @@ export const ControllerPage: React.FC = () => {
 
           <span className="hidden xs:inline-flex items-center gap-1 rounded-lg bg-white/6 px-2 py-1 text-[10px] font-mono text-sky-300">
             <Zap className="h-3 w-3" />
-            {metrics.transport === 'webrtc-udp' ? 'UDP' : 'WS'}
+            {metrics.transport === 'webrtc-udp'
+              ? 'UDP'
+              : metrics.transport === 'local-sim'
+                ? 'SIM'
+                : 'WS'}
           </span>
 
           <span className={`text-[11px] font-mono font-bold ${getLatencyColorClass(metrics.rttMs)}`}>
