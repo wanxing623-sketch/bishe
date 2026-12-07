@@ -97,6 +97,8 @@ export interface RaceStandingEntry {
   number: string;
   color: string;
   isPlayer: boolean;
+  /** Optional 2-player slot (1 = P1 Orange, 2 = P2 Cyan) */
+  playerSlot?: 1 | 2;
   position: number;
   lap: number;
   finished: boolean;
@@ -104,6 +106,127 @@ export interface RaceStandingEntry {
   gapMeters: number;
   gapSec: number;
   speedKmh: number;
+}
+
+export interface PlayerPairInteractionResult {
+  p1PushX: number;
+  p1PushZ: number;
+  p1ImpulseX: number;
+  p1ImpulseZ: number;
+  p2PushX: number;
+  p2PushZ: number;
+  p2ImpulseX: number;
+  p2ImpulseZ: number;
+  collided: boolean;
+  intensity: number;
+  p1Slipstream: number;
+  p2Slipstream: number;
+  nextCooldown: number;
+}
+
+/**
+ * Resolves direct elastic door-bumping collisions and symmetric slipstream drafting
+ * between Player 1 and Player 2 in 2-player split-screen racing mode.
+ */
+export function resolvePlayerPairInteraction(
+  p1: VehicleState,
+  p2: VehicleState,
+  dt: number,
+  bumpCooldown: number
+): PlayerPairInteractionResult {
+  const res: PlayerPairInteractionResult = {
+    p1PushX: 0,
+    p1PushZ: 0,
+    p1ImpulseX: 0,
+    p1ImpulseZ: 0,
+    p2PushX: 0,
+    p2PushZ: 0,
+    p2ImpulseX: 0,
+    p2ImpulseZ: 0,
+    collided: false,
+    intensity: 0,
+    p1Slipstream: 0,
+    p2Slipstream: 0,
+    nextCooldown: Math.max(0, bumpCooldown - clamp(dt, 0, 0.05)),
+  };
+
+  // Symmetric slipstream tow (tucked 4.8m..24m directly behind rival at > ~86 km/h)
+  const checkDraft = (chaser: VehicleState, lead: VehicleState): number => {
+    if (chaser.forwardSpeed <= 24) return 0;
+    const dx = lead.x - chaser.x;
+    const dz = lead.z - chaser.z;
+    const fx = Math.sin(chaser.heading);
+    const fz = Math.cos(chaser.heading);
+    const rx = -fz;
+    const rz = fx;
+    const ahead = dx * fx + dz * fz;
+    const side = Math.abs(dx * rx + dz * rz);
+    if (ahead > 4.8 && ahead < 24 && side < 2.2) {
+      return clamp((1 - (ahead - 4.8) / 19.2) * (1 - side / 2.2), 0, 1);
+    }
+    return 0;
+  };
+  res.p1Slipstream = checkDraft(p1, p2);
+  res.p2Slipstream = checkDraft(p2, p1);
+
+  // Symmetric oriented-box overlap collision
+  const dx = p1.x - p2.x;
+  const dz = p1.z - p2.z;
+  if (dx * dx + dz * dz < 22) {
+    const midHeading = Math.atan2(
+      Math.sin(p1.heading) + Math.sin(p2.heading),
+      Math.cos(p1.heading) + Math.cos(p2.heading)
+    );
+    const fx = Math.sin(midHeading);
+    const fz = Math.cos(midHeading);
+    const rx = -fz;
+    const rz = fx;
+    const localF = dx * fx + dz * fz;
+    const localR = dx * rx + dz * rz;
+    const overlapF = CAR_COLLISION_HALF_L * 2 - Math.abs(localF);
+    const overlapR = CAR_COLLISION_HALF_W * 2 - Math.abs(localR);
+
+    if (overlapF > 0 && overlapR > 0) {
+      let nx = 0;
+      let nz = 0;
+      let pen = 0;
+      if (overlapR < overlapF) {
+        const sgn = localR >= 0 ? 1 : -1;
+        nx = rx * sgn;
+        nz = rz * sgn;
+        pen = overlapR;
+      } else {
+        const sgn = localF >= 0 ? 1 : -1;
+        nx = fx * sgn;
+        nz = fz * sgn;
+        pen = overlapF;
+      }
+
+      const halfPush = pen * 0.52 + 0.03;
+      res.p1PushX = nx * halfPush;
+      res.p1PushZ = nz * halfPush;
+      res.p2PushX = -nx * halfPush;
+      res.p2PushZ = -nz * halfPush;
+
+      const relVx = p1.vx - p2.vx;
+      const relVz = p1.vz - p2.vz;
+      const closing = -(relVx * nx + relVz * nz);
+      if (closing > 0) {
+        const j = Math.min(9.5, closing * 0.62 + 0.9);
+        res.p1ImpulseX = nx * j;
+        res.p1ImpulseZ = nz * j;
+        res.p2ImpulseX = -nx * j;
+        res.p2ImpulseZ = -nz * j;
+        if (closing > 1.6 && res.nextCooldown <= 0) {
+          res.nextCooldown = 0.34;
+          res.collided = true;
+          res.intensity = clamp(closing / 13, 0.24, 0.95);
+        }
+      }
+    }
+  }
+
+  return res;
 }
 
 export interface AiCollisionResult {
@@ -183,6 +306,112 @@ export class AiRaceManager {
         bumpCooldown: 0,
       });
     }
+  }
+
+  /** Computes fair side-by-side 2-player starting slots behind any AI grid (zero overlap). */
+  public getTwoPlayerGridOffsets(): {
+    p1: { distFromLine: number; lateral: number };
+    p2: { distFromLine: number; lateral: number };
+  } {
+    const spread = Math.min(2.75, Math.max(1.9, this.track.halfRoadWidth * 0.36));
+    if (this.cars.length === 0 || this.track.category === 'exam') {
+      return {
+        p1: { distFromLine: -11, lateral: -spread },
+        p2: { distFromLine: -11, lateral: spread },
+      };
+    }
+    const rowDist = -8 - this.cars.length * 8.2;
+    return {
+      p1: { distFromLine: rowDist, lateral: -spread },
+      p2: { distFromLine: rowDist, lateral: spread },
+    };
+  }
+
+  /**
+   * Computes AI-vs-player collision push/impulse & slipstream for an extra player (e.g. P2)
+   * without re-advancing AI car kinematics.
+   */
+  public interactWithPlayer(playerState: VehicleState): AiCollisionResult {
+    const result: AiCollisionResult = {
+      pushX: 0,
+      pushZ: 0,
+      impulseX: 0,
+      impulseZ: 0,
+      collided: false,
+      intensity: 0,
+      slipstream: 0,
+    };
+
+    for (const car of this.cars) {
+      if (playerState.forwardSpeed > 24) {
+        const dx = car.x - playerState.x;
+        const dz = car.z - playerState.z;
+        const pfx = Math.sin(playerState.heading);
+        const pfz = Math.cos(playerState.heading);
+        const prx = -pfz;
+        const prz = pfx;
+        const ahead = dx * pfx + dz * pfz;
+        const sideDist = Math.abs(dx * prx + dz * prz);
+        if (ahead > 4.8 && ahead < 24 && sideDist < 2.2) {
+          const strength = (1 - (ahead - 4.8) / 19.2) * (1 - sideDist / 2.2);
+          result.slipstream = Math.max(result.slipstream, clamp(strength, 0, 1));
+        }
+      }
+
+      const dx = playerState.x - car.x;
+      const dz = playerState.z - car.z;
+      if (dx * dx + dz * dz < 22) {
+        const fx = Math.sin(car.heading);
+        const fz = Math.cos(car.heading);
+        const rx = -fz;
+        const rz = fx;
+        const localF = dx * fx + dz * fz;
+        const localR = dx * rx + dz * rz;
+        const overlapF = CAR_COLLISION_HALF_L * 2 - Math.abs(localF);
+        const overlapR = CAR_COLLISION_HALF_W * 2 - Math.abs(localR);
+
+        if (overlapF > 0 && overlapR > 0) {
+          const aiVx = fx * car.speed;
+          const aiVz = fz * car.speed;
+          const relVx = playerState.vx - aiVx;
+          const relVz = playerState.vz - aiVz;
+
+          let nx = 0;
+          let nz = 0;
+          let pen = 0;
+          if (overlapR < overlapF) {
+            const sgn = localR >= 0 ? 1 : -1;
+            nx = rx * sgn;
+            nz = rz * sgn;
+            pen = overlapR;
+            car.lateralVel -= sgn * 2.4;
+          } else {
+            const sgn = localF >= 0 ? 1 : -1;
+            nx = fx * sgn;
+            nz = fz * sgn;
+            pen = overlapF;
+            car.speed = Math.max(6, car.speed - sgn * 2.5);
+          }
+
+          result.pushX += nx * (pen * 0.72 + 0.04);
+          result.pushZ += nz * (pen * 0.72 + 0.04);
+
+          const closing = -(relVx * nx + relVz * nz);
+          if (closing > 0) {
+            const j = Math.min(11, closing * 0.85 + 1.2);
+            result.impulseX += nx * j;
+            result.impulseZ += nz * j;
+            if (closing > 1.8 && car.bumpCooldown <= 0) {
+              car.bumpCooldown = 0.32;
+              result.collided = true;
+              result.intensity = Math.max(result.intensity, clamp(closing / 14, 0.22, 0.95));
+            }
+          }
+        }
+      }
+    }
+
+    return result;
   }
 
   /** Computes clean starting slot behind AI grid so player never spawns overlapping a rival. */
@@ -456,26 +685,52 @@ export class AiRaceManager {
     playerState: VehicleState,
     playerTotalDist: number
   ): RaceStandingEntry[] {
-    const entries: Array<RaceStandingEntry & { sortKey: number }> = [];
+    return this.computeMultiPlayerStandings([
+      {
+        id: 'player',
+        name: '你 (APEX-01)',
+        number: '01',
+        color: '#f97316',
+        playerSlot: 1,
+        state: playerState,
+        totalDist: playerTotalDist,
+      },
+    ]);
+  }
 
-    const playerFinished = playerState.phase === 'finished';
-    entries.push({
-      id: 'player',
-      name: '你 (APEX-01)',
-      number: '01',
-      color: '#f97316',
-      isPlayer: true,
-      position: 1,
-      lap: playerState.lap,
-      finished: playerFinished,
-      finishTimeMs: playerFinished ? Math.round(playerState.totalRaceMs) : null,
-      gapMeters: 0,
-      gapSec: 0,
-      speedKmh: playerState.speedKmh,
-      sortKey: playerFinished
-        ? 1e9 - playerState.totalRaceMs
-        : playerTotalDist,
-    });
+  public computeMultiPlayerStandings(
+    players: Array<{
+      id: string;
+      name: string;
+      number: string;
+      color: string;
+      playerSlot: 1 | 2;
+      state: VehicleState;
+      totalDist: number;
+    }>
+  ): RaceStandingEntry[] {
+    const entries: Array<RaceStandingEntry & { sortKey: number; dist: number }> = [];
+
+    for (const p of players) {
+      const finished = p.state.phase === 'finished';
+      entries.push({
+        id: p.id,
+        name: p.name,
+        number: p.number,
+        color: p.color,
+        isPlayer: true,
+        playerSlot: p.playerSlot,
+        position: 1,
+        lap: p.state.lap,
+        finished,
+        finishTimeMs: finished ? Math.round(p.state.totalRaceMs) : null,
+        gapMeters: 0,
+        gapSec: 0,
+        speedKmh: p.state.speedKmh,
+        dist: p.totalDist,
+        sortKey: finished ? 1e9 - p.state.totalRaceMs : p.totalDist,
+      });
+    }
 
     for (const c of this.cars) {
       entries.push({
@@ -491,24 +746,18 @@ export class AiRaceManager {
         gapMeters: 0,
         gapSec: 0,
         speedKmh: Math.round(c.speed * 3.6),
-        sortKey: c.finished && c.finishTimeMs !== null
-          ? 1e9 - c.finishTimeMs
-          : c.totalDist,
+        dist: c.totalDist,
+        sortKey: c.finished && c.finishTimeMs !== null ? 1e9 - c.finishTimeMs : c.totalDist,
       });
     }
 
     entries.sort((a, b) => b.sortKey - a.sortKey);
 
     const leader = entries[0];
-    const leaderDist = leader.isPlayer
-      ? playerTotalDist
-      : (this.cars.find((c) => c.profile.id === leader.id)?.totalDist ?? 0);
+    const leaderDist = leader?.dist ?? 0;
 
     return entries.map((e, idx) => {
-      const dist = e.isPlayer
-        ? playerTotalDist
-        : (this.cars.find((c) => c.profile.id === e.id)?.totalDist ?? 0);
-      const gapMeters = Math.max(0, leaderDist - dist);
+      const gapMeters = Math.max(0, leaderDist - e.dist);
       let gapSec = gapMeters / 42;
       if (leader.finished && e.finished && leader.finishTimeMs !== null && e.finishTimeMs !== null) {
         gapSec = Math.max(0, (e.finishTimeMs - leader.finishTimeMs) / 1000);
@@ -519,6 +768,7 @@ export class AiRaceManager {
         number: e.number,
         color: e.color,
         isPlayer: e.isPlayer,
+        playerSlot: e.playerSlot,
         position: idx + 1,
         lap: e.lap,
         finished: e.finished,

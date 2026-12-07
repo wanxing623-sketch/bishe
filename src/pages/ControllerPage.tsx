@@ -125,6 +125,8 @@ export const ControllerPage: React.FC = () => {
     [urlParams]
   );
   const startInSim = urlParams.get('sim') === '1';
+  const urlPlayerSlot: 1 | 2 | undefined =
+    urlParams.get('player') === '1' ? 1 : urlParams.get('player') === '2' ? 2 : undefined;
   const avail = useMemo(() => detectSensorAvailability(), []);
 
   const [roomInput, setRoomInput] = useState(initialRoom);
@@ -769,6 +771,16 @@ export const ControllerPage: React.FC = () => {
               />
               <span className="text-slate-300">房间</span>
               <strong className="text-white tracking-widest">{activeRoom}</strong>
+              {(telemetry.playerSlot ?? urlPlayerSlot) && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-black text-slate-950 ${
+                    (telemetry.playerSlot ?? urlPlayerSlot) === 2 ? 'bg-cyan-400' : 'bg-orange-400'
+                  }`}
+                >
+                  P{telemetry.playerSlot ?? urlPlayerSlot}{' '}
+                  {(telemetry.playerSlot ?? urlPlayerSlot) === 2 ? '极光青' : '烈焰橙'}
+                </span>
+              )}
               <span className="text-slate-500">·</span>
               <span className={isPaired ? 'text-emerald-300' : 'text-amber-300'}>
                 {isPaired
@@ -890,6 +902,18 @@ export const ControllerPage: React.FC = () => {
       {/* Top Compact Status & Utility Strip */}
       <header className="relative z-10 flex items-center justify-between px-3 py-1.5 border-b border-white/8 bg-slate-950/75 backdrop-blur-md shrink-0 gap-2">
         <div className="flex items-center gap-2 min-w-0">
+          {(telemetry.playerSlot ?? urlPlayerSlot) && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-black text-slate-950 shadow ${
+                (telemetry.playerSlot ?? urlPlayerSlot) === 2 ? 'bg-cyan-400' : 'bg-orange-400'
+              }`}
+            >
+              P{telemetry.playerSlot ?? urlPlayerSlot}
+              <span className="hidden xs:inline text-[10px]">
+                {(telemetry.playerSlot ?? urlPlayerSlot) === 2 ? '极光青' : '烈焰橙'}
+              </span>
+            </span>
+          )}
           <span
             className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-bold border ${
               isPaired

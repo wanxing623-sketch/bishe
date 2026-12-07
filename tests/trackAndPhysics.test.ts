@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_STEERING_CONFIG, clampControlPacket } from '../shared/protocol';
-import { AiRaceManager } from '../src/game/aiRacers';
+import { AiRaceManager, resolvePlayerPairInteraction } from '../src/game/aiRacers';
 import { DrivingExamManager, KEMU4_QUIZZES } from '../src/game/drivingExam';
+import { createMirroredPlaneGeometry } from '../src/game/raceScene';
 import {
   TRACK_BLUEPRINTS,
   buildCoastalTrack,
@@ -9,6 +10,7 @@ import {
   projectOntoTrack,
 } from '../src/game/track';
 import { VehiclePhysics } from '../src/game/vehiclePhysics';
+import { buildControllerUrl } from '../src/net/runtimeMode';
 
 describe('track, vehiclePhysics, aiRacers & drivingExam', () => {
   const track = buildCoastalTrack(480);
@@ -277,5 +279,77 @@ describe('track, vehiclePhysics, aiRacers & drivingExam', () => {
     expect(wrongEv?.event).toBe('penalty');
     expect(ex4.isQuizPaused).toBe(false);
     expect(ex4.getSnapshot(p4.state).score).toBe(90);
+  });
+
+  it('flips mirror plane UVs horizontally for accurate rear-view optics', () => {
+    const geom = createMirroredPlaneGeometry(0.34, 0.088);
+    const uv = geom.attributes.uv;
+    // Standard PlaneGeometry vertex U order is [0, 1, 0, 1]; mirrored order must be [1, 0, 1, 0]
+    expect(uv.getX(0)).toBeCloseTo(1, 5);
+    expect(uv.getX(1)).toBeCloseTo(0, 5);
+    expect(uv.getX(2)).toBeCloseTo(1, 5);
+    expect(uv.getX(3)).toBeCloseTo(0, 5);
+    geom.dispose();
+  });
+
+  it('supports 2-player split-screen grid placement, direct P1<->P2 collisions/slipstream, unified standings, and slot URLs', () => {
+    const desert = buildTrack('desert', 480);
+    const ai = new AiRaceManager(desert, 2, 3);
+    const g = ai.getTwoPlayerGridOffsets();
+    const p1 = new VehiclePhysics(desert, 3, g.p1);
+    const p2 = new VehiclePhysics(desert, 3, g.p2);
+    p1.startFreeDrive(g.p1);
+    p2.startFreeDrive(g.p2);
+
+    // Side-by-side non-overlapping P1 & P2 start, cleanly behind AI cars
+    const startSep = Math.hypot(p1.state.x - p2.state.x, p1.state.z - p2.state.z);
+    expect(startSep).toBeGreaterThan(3.5);
+    for (const c of ai.cars) {
+      expect(Math.hypot(c.x - p1.state.x, c.z - p1.state.z)).toBeGreaterThan(5.0);
+      expect(Math.hypot(c.x - p2.state.x, c.z - p2.state.z)).toBeGreaterThan(5.0);
+    }
+
+    // Direct P1 <-> P2 slipstream check when P2 drafts 10m directly behind P1 at >100 km/h
+    const fx = Math.sin(p1.state.heading);
+    const fz = Math.cos(p1.state.heading);
+    p1.state.forwardSpeed = 35;
+    p2.state.forwardSpeed = 36;
+    p2.state.heading = p1.state.heading;
+    p2.state.x = p1.state.x - fx * 10;
+    p2.state.z = p1.state.z - fz * 10;
+    const draftRes = resolvePlayerPairInteraction(p1.state, p2.state, 1 / 60, 0);
+    expect(draftRes.p2Slipstream).toBeGreaterThan(0.5);
+    expect(draftRes.p1Slipstream).toBe(0);
+    expect(draftRes.collided).toBe(false);
+
+    // Direct P1 <-> P2 side-by-side door-bump collision produces opposite pushes & impulses
+    const rx = -fz;
+    const rz = fx;
+    p2.state.x = p1.state.x + rx * 1.4;
+    p2.state.z = p1.state.z + rz * 1.4;
+    p1.state.vx = rx * 4;
+    p1.state.vz = rz * 4;
+    p2.state.vx = -rx * 4;
+    p2.state.vz = -rz * 4;
+    const bumpRes = resolvePlayerPairInteraction(p1.state, p2.state, 1 / 60, 0);
+    expect(bumpRes.collided).toBe(true);
+    expect(bumpRes.intensity).toBeGreaterThan(0.2);
+    expect(bumpRes.p1PushX * bumpRes.p2PushX + bumpRes.p1PushZ * bumpRes.p2PushZ).toBeLessThan(0);
+
+    // Unified standings ranks P1 + P2 + 2 AI (4 cars total)
+    p1.state.totalDist = 220;
+    p2.state.totalDist = 260;
+    const table = ai.computeMultiPlayerStandings([
+      { id: 'player-1', name: 'P1', number: '01', color: '#f97316', playerSlot: 1, state: p1.state, totalDist: 220 },
+      { id: 'player-2', name: 'P2', number: '02', color: '#06b6d4', playerSlot: 2, state: p2.state, totalDist: 260 },
+    ]);
+    expect(table.length).toBe(4);
+    expect(table[0].id).toBe('player-2');
+    expect(table[1].id).toBe('player-1');
+
+    // Controller pairing URL attaches player slot cleanly
+    const u2 = buildControllerUrl('http://192.168.1.5:3000', 'ABCD', false, 2);
+    expect(u2).toContain('room=ABCD');
+    expect(u2).toContain('player=2');
   });
 });
