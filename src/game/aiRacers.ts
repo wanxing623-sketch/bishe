@@ -1,0 +1,529 @@
+import { clamp } from '@shared/protocol';
+import { sampleTrackAtS, type TrackDefinition } from './track';
+import type { RacePhase, VehicleState } from './vehiclePhysics';
+
+export interface AiRacerProfile {
+  id: string;
+  name: string;
+  number: string;
+  bodyColor: string;
+  stripeColor: string;
+  skill: number; // relative speed factor ~0.86..1.01
+  preferredLane: number; // -1..+1 fraction of half road width
+  aggression: number; // lateral lane-change eagerness
+}
+
+export const AI_RACER_PROFILES: AiRacerProfile[] = [
+  {
+    id: 'ai-1',
+    name: '绯红闪电',
+    number: '07',
+    bodyColor: '#dc2626',
+    stripeColor: '#f8fafc',
+    skill: 0.99,
+    preferredLane: -0.34,
+    aggression: 0.72,
+  },
+  {
+    id: 'ai-2',
+    name: '极光青影',
+    number: '12',
+    bodyColor: '#06b6d4',
+    stripeColor: '#fbbf24',
+    skill: 0.94,
+    preferredLane: 0.36,
+    aggression: 0.65,
+  },
+  {
+    id: 'ai-3',
+    name: '烈日黄蜂',
+    number: '24',
+    bodyColor: '#eab308',
+    stripeColor: '#0f172a',
+    skill: 0.91,
+    preferredLane: -0.15,
+    aggression: 0.8,
+  },
+  {
+    id: 'ai-4',
+    name: '翡翠疾风',
+    number: '33',
+    bodyColor: '#10b981',
+    stripeColor: '#f8fafc',
+    skill: 0.87,
+    preferredLane: 0.2,
+    aggression: 0.58,
+  },
+  {
+    id: 'ai-5',
+    name: '紫电幽灵',
+    number: '88',
+    bodyColor: '#8b5cf6',
+    stripeColor: '#22d3ee',
+    skill: 0.83,
+    preferredLane: -0.42,
+    aggression: 0.52,
+  },
+];
+
+export interface AiCarState {
+  profile: AiRacerProfile;
+  /** Signed cumulative arc-length progress from race start (can start slightly negative behind line) */
+  totalDist: number;
+  s: number;
+  lateral: number;
+  targetLateral: number;
+  lateralVel: number;
+  speed: number; // m/s
+  heading: number;
+  slope: number;
+  rollRad: number;
+  pitchRad: number;
+  wheelSpinRad: number;
+  steerVisual: number;
+  braking: boolean;
+  x: number;
+  y: number;
+  z: number;
+  lap: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  bumpCooldown: number;
+}
+
+export interface RaceStandingEntry {
+  id: string;
+  name: string;
+  number: string;
+  color: string;
+  isPlayer: boolean;
+  position: number;
+  lap: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  gapMeters: number;
+  gapSec: number;
+  speedKmh: number;
+}
+
+export interface AiCollisionResult {
+  collided: boolean;
+  intensity: number;
+  impulseX: number;
+  impulseZ: number;
+  pushX: number;
+  pushZ: number;
+  slipstream: number; // 0..1 draft boost when tucked directly behind an AI rival
+}
+
+const CAR_COLLISION_HALF_W = 1.02;
+const CAR_COLLISION_HALF_L = 2.15;
+
+export class AiRaceManager {
+  private track: TrackDefinition;
+  public cars: AiCarState[] = [];
+  private totalLaps = 3;
+  private raceClockMs = 0;
+
+  constructor(track: TrackDefinition, aiCount = 0, totalLaps = 3) {
+    this.track = track;
+    this.totalLaps = totalLaps;
+    this.reset(aiCount, totalLaps);
+  }
+
+  public setTrack(track: TrackDefinition, aiCount: number, totalLaps = 3): void {
+    this.track = track;
+    this.reset(aiCount, totalLaps);
+  }
+
+  public get count(): number {
+    return this.cars.length;
+  }
+
+  /**
+   * Returns staggered F1 grid offsets ahead of player (player starts in last-row right/center).
+   * Row spacing is 9.5m so the start line sightline is exciting and unobstructed!
+   */
+  public reset(aiCount: number, totalLaps = this.totalLaps): void {
+    this.totalLaps = totalLaps;
+    this.raceClockMs = 0;
+    const clampedCount = clamp(Math.round(aiCount), 0, AI_RACER_PROFILES.length);
+    this.cars = [];
+
+    const laneSpread = Math.min(3.3, this.track.halfRoadWidth * 0.44);
+    // Start gantry is at s = 0; place pole slightly ahead (s = -6m? actually player is placed behind grid)
+    for (let i = 0; i < clampedCount; i++) {
+      const profile = AI_RACER_PROFILES[i];
+      // Put faster AI slightly ahead on staggered 2-wide grid
+      const distFromLine = -8 - i * 8.2;
+      const side = i % 2 === 0 ? -1 : 1;
+      const lat = side * laneSpread;
+      const sp = sampleTrackAtS(this.track, this.track.totalLength + distFromLine);
+      this.cars.push({
+        profile,
+        totalDist: distFromLine,
+        s: sp.s,
+        lateral: lat,
+        targetLateral: profile.preferredLane * (this.track.halfRoadWidth - 2.1),
+        lateralVel: 0,
+        speed: 0,
+        heading: sp.heading,
+        slope: sp.slope,
+        rollRad: 0,
+        pitchRad: 0,
+        wheelSpinRad: 0,
+        steerVisual: 0,
+        braking: false,
+        x: sp.x + sp.rx * lat,
+        y: sp.y,
+        z: sp.z + sp.rz * lat,
+        lap: 1,
+        finished: false,
+        finishTimeMs: null,
+        bumpCooldown: 0,
+      });
+    }
+  }
+
+  /** Computes clean starting slot behind AI grid so player never spawns overlapping a rival. */
+  public getPlayerGridOffset(): { distFromLine: number; lateral: number } {
+    if (this.cars.length === 0) {
+      return { distFromLine: -11, lateral: 0 };
+    }
+    const lastIdx = this.cars.length;
+    const laneSpread = Math.min(3.0, this.track.halfRoadWidth * 0.4);
+    const side = lastIdx % 2 === 0 ? -1 : 1;
+    return {
+      distFromLine: -8 - lastIdx * 8.2,
+      lateral: side * laneSpread * 0.55,
+    };
+  }
+
+  public step(
+    dt: number,
+    phase: RacePhase,
+    playerState: VehicleState,
+    playerTotalDist: number
+  ): AiCollisionResult {
+    const result: AiCollisionResult = {
+      collided: false,
+      intensity: 0,
+      impulseX: 0,
+      impulseZ: 0,
+      pushX: 0,
+      pushZ: 0,
+      slipstream: 0,
+    };
+
+    if (this.cars.length === 0) return result;
+    const safeDt = clamp(dt, 0.001, 0.05);
+
+    if (phase === 'waiting' || phase === 'countdown') {
+      // Gentle idle rev vibration on the grid
+      for (const c of this.cars) {
+        c.braking = phase === 'countdown';
+        c.pitchRad = phase === 'countdown' ? 0.008 : 0;
+      }
+      return result;
+    }
+
+    this.raceClockMs += safeDt * 1000;
+    const maxSafeLat = this.track.halfRoadWidth - 1.55;
+    const finishDist = this.track.totalLength * this.totalLaps;
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (car.bumpCooldown > 0) car.bumpCooldown = Math.max(0, car.bumpCooldown - safeDt);
+
+      // Look ahead curvature at multiple distances to anticipate corners smoothly
+      const look1 = sampleTrackAtS(this.track, car.s + Math.max(18, car.speed * 0.75));
+      const look2 = sampleTrackAtS(this.track, car.s + Math.max(38, car.speed * 1.45));
+      const look3 = sampleTrackAtS(this.track, car.s + Math.max(66, car.speed * 2.15));
+      const maxK = Math.max(
+        Math.abs(look1.curvature),
+        Math.abs(look2.curvature),
+        Math.abs(look3.curvature) * 0.88
+      );
+
+      // Curvature-limited corner speed: v = sqrt(a_lat / k)
+      const cornerGrip = 15.8 * (0.94 + car.profile.skill * 0.12);
+      const cornerCap = maxK > 0.0018 ? Math.sqrt(cornerGrip / maxK) : 72;
+
+      // Base top speed scaled slightly below player's ~67 m/s top speed so skilled players can overtake!
+      let baseTop = 55.5 * car.profile.skill;
+
+      // Gentle elastic rubber-banding keeps races exciting & pack close without cheating wildly
+      if (!car.finished && playerState.phase === 'racing') {
+        const deltaAhead = car.totalDist - playerTotalDist;
+        if (deltaAhead > 95) {
+          // AI far ahead eases off subtly so player stays in the battle
+          baseTop *= clamp(1 - (deltaAhead - 95) / 850, 0.82, 1.0);
+        } else if (deltaAhead < -95) {
+          // AI far behind pushes harder to keep pressure on
+          baseTop *= clamp(1 + (-deltaAhead - 95) / 720, 1.0, 1.13);
+        }
+      }
+
+      if (car.finished) {
+        baseTop = 28; // cool-down lap pace after checkered flag
+      }
+
+      // Compute natural apex-hugging racing line offset (cut inside corners!)
+      const apexBias = clamp(look2.curvature * 320, -1, 1) * (maxSafeLat * 0.58);
+      let desiredLat =
+        car.profile.preferredLane * maxSafeLat * 0.48 +
+        apexBias +
+        Math.sin(this.raceClockMs * 0.00045 + i * 2.1) * 0.55;
+
+      // Avoid slower cars directly ahead (both other AI cars & player!)
+      let trafficCap = 100;
+      for (let j = 0; j < this.cars.length; j++) {
+        if (i === j) continue;
+        const other = this.cars[j];
+        const ds = other.totalDist - car.totalDist;
+        if (ds > 1.5 && ds < 24) {
+          const dLat = car.lateral - other.lateral;
+          if (Math.abs(dLat) < 3.4) {
+            const passDir =
+              Math.abs(dLat) > 0.35
+                ? Math.sign(dLat)
+                : other.lateral > 0
+                  ? -1
+                  : 1;
+            desiredLat = clamp(
+              other.lateral + passDir * (3.2 + car.profile.aggression * 0.9),
+              -maxSafeLat,
+              maxSafeLat
+            );
+            if (ds < 8.5 && Math.abs(dLat) < 2.2) {
+              trafficCap = Math.min(trafficCap, other.speed * 0.92);
+            }
+          }
+        }
+      }
+
+      // Respect player car ahead/beside so AI overtakes instead of ramming mindlessly
+      const dsPlayer = playerTotalDist - car.totalDist;
+      if (dsPlayer > -3.5 && dsPlayer < 22) {
+        const dLatP = car.lateral - playerState.projection.lateralOffset;
+        if (Math.abs(dLatP) < 3.6) {
+          const passDir =
+            Math.abs(dLatP) > 0.4
+              ? Math.sign(dLatP)
+              : playerState.projection.lateralOffset > 0
+                ? -1
+                : 1;
+          desiredLat = clamp(
+            playerState.projection.lateralOffset + passDir * 3.8,
+            -maxSafeLat,
+            maxSafeLat
+          );
+          if (dsPlayer > 1 && dsPlayer < 7.5 && Math.abs(dLatP) < 2.1) {
+            trafficCap = Math.min(trafficCap, Math.max(8, playerState.forwardSpeed * 0.9));
+          }
+        }
+      }
+
+      car.targetLateral = clamp(desiredLat, -maxSafeLat, maxSafeLat);
+      const latErr = car.targetLateral - car.lateral;
+      const desiredLatVel = clamp(latErr * 2.2, -5.8, 5.8);
+      car.lateralVel += (desiredLatVel - car.lateralVel) * (1 - Math.exp(-safeDt * 6.5));
+      car.lateral = clamp(car.lateral + car.lateralVel * safeDt, -maxSafeLat - 0.8, maxSafeLat + 0.8);
+
+      const targetSpeed = Math.min(baseTop, cornerCap, trafficCap);
+      const prevSpeed = car.speed;
+      if (targetSpeed > car.speed) {
+        const launchBoost = car.speed < 18 ? 14.5 : 10.2;
+        const accel = launchBoost * (0.88 + car.profile.skill * 0.16) * (1 - car.speed / 82);
+        car.speed = Math.min(targetSpeed, car.speed + Math.max(1.5, accel) * safeDt);
+        car.braking = false;
+      } else {
+        const decel = car.speed - targetSpeed > 5 ? 21.0 : 10.5;
+        car.speed = Math.max(targetSpeed, car.speed - decel * safeDt);
+        car.braking = car.speed - targetSpeed > 3.2;
+      }
+
+      car.totalDist += car.speed * safeDt;
+      const sp = sampleTrackAtS(this.track, car.totalDist);
+      car.s = sp.s;
+      car.slope = sp.slope;
+      car.x = sp.x + sp.rx * car.lateral;
+      car.y = sp.y;
+      car.z = sp.z + sp.rz * car.lateral;
+
+      // Natural slip/lane-change yaw angle so AI cars visibly turn into corners & weaves!
+      const laneYaw = car.speed > 2 ? Math.atan2(-car.lateralVel, car.speed) * 0.72 : 0;
+      const cornerSlip = clamp(sp.curvature * car.speed * 0.14, -0.14, 0.14);
+      car.heading = sp.heading + laneYaw - cornerSlip;
+      car.steerVisual = clamp(sp.curvature * 55 + car.lateralVel * 0.12, -1, 1);
+
+      // Weight transfer roll & pitch for lifelike 3D body motion
+      const longAccel = (car.speed - prevSpeed) / safeDt;
+      const latAccel = car.speed * car.speed * sp.curvature;
+      const targetPitch = clamp(longAccel * 0.0024, -0.048, 0.036);
+      const targetRoll = clamp(-latAccel * 0.0032, -0.068, 0.068);
+      car.pitchRad += (targetPitch - car.pitchRad) * (1 - Math.exp(-safeDt * 9));
+      car.rollRad += (targetRoll - car.rollRad) * (1 - Math.exp(-safeDt * 8));
+      car.wheelSpinRad += (car.speed / 0.35) * safeDt;
+
+      // Track AI lap & finish timestamp
+      if (!car.finished && car.totalDist >= finishDist) {
+        car.finished = true;
+        car.finishTimeMs = Math.round(this.raceClockMs);
+        car.lap = this.totalLaps;
+      } else if (!car.finished) {
+        car.lap = clamp(Math.floor(Math.max(0, car.totalDist) / this.track.totalLength) + 1, 1, this.totalLaps);
+      }
+
+      // Check slipstream draft zone (player tucked 4.5m..24m right behind this AI car at > 90 km/h)
+      if (playerState.forwardSpeed > 24) {
+        const dx = car.x - playerState.x;
+        const dz = car.z - playerState.z;
+        const pfx = Math.sin(playerState.heading);
+        const pfz = Math.cos(playerState.heading);
+        const prx = -pfz;
+        const prz = pfx;
+        const ahead = dx * pfx + dz * pfz;
+        const sideDist = Math.abs(dx * prx + dz * prz);
+        if (ahead > 4.8 && ahead < 24 && sideDist < 2.2) {
+          const strength = (1 - (ahead - 4.8) / 19.2) * (1 - sideDist / 2.2);
+          result.slipstream = Math.max(result.slipstream, clamp(strength, 0, 1));
+        }
+      }
+
+      // Check car-to-car elastic bump collision against player (oriented ellipse/box overlap)
+      const dx = playerState.x - car.x;
+      const dz = playerState.z - car.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < 22) {
+        const fx = Math.sin(car.heading);
+        const fz = Math.cos(car.heading);
+        const rx = -fz;
+        const rz = fx;
+        const localF = dx * fx + dz * fz;
+        const localR = dx * rx + dz * rz;
+        const overlapF = CAR_COLLISION_HALF_L * 2 - Math.abs(localF);
+        const overlapR = CAR_COLLISION_HALF_W * 2 - Math.abs(localR);
+
+        if (overlapF > 0 && overlapR > 0) {
+          const aiVx = fx * car.speed;
+          const aiVz = fz * car.speed;
+          const relVx = playerState.vx - aiVx;
+          const relVz = playerState.vz - aiVz;
+
+          let nx = 0;
+          let nz = 0;
+          let pen = 0;
+          if (overlapR < overlapF) {
+            const sgn = localR >= 0 ? 1 : -1;
+            nx = rx * sgn;
+            nz = rz * sgn;
+            pen = overlapR;
+            car.lateralVel -= sgn * 2.4;
+          } else {
+            const sgn = localF >= 0 ? 1 : -1;
+            nx = fx * sgn;
+            nz = fz * sgn;
+            pen = overlapF;
+            car.speed = Math.max(6, car.speed - sgn * 2.5);
+          }
+
+          result.pushX += nx * (pen * 0.72 + 0.04);
+          result.pushZ += nz * (pen * 0.72 + 0.04);
+
+          const closing = -(relVx * nx + relVz * nz);
+          if (closing > 0) {
+            const j = Math.min(11, closing * 0.85 + 1.2);
+            result.impulseX += nx * j;
+            result.impulseZ += nz * j;
+            if (closing > 1.8 && car.bumpCooldown <= 0) {
+              car.bumpCooldown = 0.32;
+              result.collided = true;
+              result.intensity = Math.max(result.intensity, clamp(closing / 14, 0.22, 0.95));
+            }
+          }
+        }
+      }
+    }
+
+    return result;
+  }
+
+  public computeStandings(
+    playerState: VehicleState,
+    playerTotalDist: number
+  ): RaceStandingEntry[] {
+    const entries: Array<RaceStandingEntry & { sortKey: number }> = [];
+
+    const playerFinished = playerState.phase === 'finished';
+    entries.push({
+      id: 'player',
+      name: '你 (APEX-01)',
+      number: '01',
+      color: '#f97316',
+      isPlayer: true,
+      position: 1,
+      lap: playerState.lap,
+      finished: playerFinished,
+      finishTimeMs: playerFinished ? Math.round(playerState.totalRaceMs) : null,
+      gapMeters: 0,
+      gapSec: 0,
+      speedKmh: playerState.speedKmh,
+      sortKey: playerFinished
+        ? 1e9 - playerState.totalRaceMs
+        : playerTotalDist,
+    });
+
+    for (const c of this.cars) {
+      entries.push({
+        id: c.profile.id,
+        name: c.profile.name,
+        number: c.profile.number,
+        color: c.profile.bodyColor,
+        isPlayer: false,
+        position: 1,
+        lap: c.lap,
+        finished: c.finished,
+        finishTimeMs: c.finishTimeMs,
+        gapMeters: 0,
+        gapSec: 0,
+        speedKmh: Math.round(c.speed * 3.6),
+        sortKey: c.finished && c.finishTimeMs !== null
+          ? 1e9 - c.finishTimeMs
+          : c.totalDist,
+      });
+    }
+
+    entries.sort((a, b) => b.sortKey - a.sortKey);
+
+    const leader = entries[0];
+    const leaderDist = leader.isPlayer
+      ? playerTotalDist
+      : (this.cars.find((c) => c.profile.id === leader.id)?.totalDist ?? 0);
+
+    return entries.map((e, idx) => {
+      const dist = e.isPlayer
+        ? playerTotalDist
+        : (this.cars.find((c) => c.profile.id === e.id)?.totalDist ?? 0);
+      const gapMeters = Math.max(0, leaderDist - dist);
+      let gapSec = gapMeters / 42;
+      if (leader.finished && e.finished && leader.finishTimeMs !== null && e.finishTimeMs !== null) {
+        gapSec = Math.max(0, (e.finishTimeMs - leader.finishTimeMs) / 1000);
+      }
+      return {
+        id: e.id,
+        name: e.name,
+        number: e.number,
+        color: e.color,
+        isPlayer: e.isPlayer,
+        position: idx + 1,
+        lap: e.lap,
+        finished: e.finished,
+        finishTimeMs: e.finishTimeMs,
+        gapMeters: Math.round(gapMeters),
+        gapSec: Math.round(gapSec * 100) / 100,
+        speedKmh: e.speedKmh,
+      };
+    });
+  }
+}

@@ -16,10 +16,12 @@ import {
   Zap,
 } from 'lucide-react';
 import type { ServerInfoResponse } from '@shared/protocol';
+import type { TrackId } from '../game/track';
 import type { LinkMetrics } from '../net/linkClient';
 import { buildControllerUrl, getAppBaseUrl } from '../net/runtimeMode';
 import { formatSensorLabel } from '../sensors/motionSensor';
 import { getLatencyColorClass } from '../utils/format';
+import { TrackSelector } from './TrackSelector';
 
 interface PairingModalProps {
   metrics: LinkMetrics;
@@ -27,11 +29,15 @@ interface PairingModalProps {
   liveSteer: number;
   liveThrottle: number;
   liveBrake: number;
+  selectedTrackId: TrackId;
+  aiCount: number;
   canClose: boolean;
   onClose: () => void;
   onStartRace: () => void;
   onStartKeyboard: () => void;
   onRegenerateRoom: () => void;
+  onSelectTrack: (trackId: TrackId) => void;
+  onChangeAiCount: (count: number) => void;
 }
 
 function isLocalOrLanHost(hostname: string): boolean {
@@ -46,11 +52,15 @@ export const PairingModal: React.FC<PairingModalProps> = ({
   liveSteer,
   liveThrottle,
   liveBrake,
+  selectedTrackId,
+  aiCount,
   canClose,
   onClose,
   onStartRace,
   onStartKeyboard,
   onRegenerateRoom,
+  onSelectTrack,
+  onChangeAiCount,
 }) => {
   const [selectedOrigin, setSelectedOrigin] = useState<string>('');
   const [copied, setCopied] = useState(false);
@@ -182,10 +192,10 @@ export const PairingModal: React.FC<PairingModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-sm">
-      <div className="relative w-full max-w-4xl rounded-3xl bg-[#0e141e]/94 border border-white/14 shadow-[0_32px_90px_rgba(0,0,0,0.65)] overflow-hidden text-slate-100">
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-4 bg-slate-950/55 backdrop-blur-sm overflow-y-auto">
+      <div className="relative w-full max-w-4xl my-auto max-h-[94dvh] flex flex-col rounded-3xl bg-[#0e141e]/94 border border-white/14 shadow-[0_32px_90px_rgba(0,0,0,0.65)] overflow-hidden text-slate-100">
         {/* Top racing accent strip */}
-        <div className="h-1 w-full bg-gradient-to-r from-orange-500 via-amber-400 to-emerald-400" />
+        <div className="h-1 w-full shrink-0 bg-gradient-to-r from-orange-500 via-amber-400 to-emerald-400" />
 
         {/* Header */}
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-white/8">
@@ -220,8 +230,9 @@ export const PairingModal: React.FC<PairingModalProps> = ({
           )}
         </div>
 
-        {/* Main 2-column content */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 p-6">
+        {/* Main scrollable body */}
+        <div className="overflow-y-auto p-5 sm:p-6 space-y-5">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6">
           {/* Left: QR Code & Room Code */}
           <div className="md:col-span-5 flex flex-col items-center">
             <div className="relative p-3.5 rounded-2xl bg-white shadow-xl ring-1 ring-white/25">
@@ -536,7 +547,13 @@ export const PairingModal: React.FC<PairingModalProps> = ({
                 }`}
               >
                 <Play className="h-4 w-4 fill-current" />
-                <span>{isPaired ? '开始 3 圈计时赛 (3-2-1)' : '发车倒计时 (支持随时扫码接入)'}</span>
+                <span>
+                  {aiCount > 0
+                    ? `开始 ${aiCount + 1} 车竞速赛 (3-2-1)`
+                    : isPaired
+                      ? '开始 3 圈计时赛 (3-2-1)'
+                      : '发车倒计时 (支持随时扫码接入)'}
+                </span>
               </button>
 
               <button
@@ -549,6 +566,18 @@ export const PairingModal: React.FC<PairingModalProps> = ({
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Bottom embedded 4-Track Map & AI Opponent Selector */}
+        <div className="pt-4 border-t border-white/10">
+          <TrackSelector
+            selectedTrackId={selectedTrackId}
+            aiCount={aiCount}
+            compact
+            onSelectTrack={onSelectTrack}
+            onChangeAiCount={onChangeAiCount}
+          />
+        </div>
         </div>
       </div>
     </div>

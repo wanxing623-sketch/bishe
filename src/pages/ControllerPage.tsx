@@ -41,7 +41,51 @@ import {
 } from '../sensors/motionSensor';
 import { detectDeviceLabel, formatLapTime, getLatencyColorClass } from '../utils/format';
 
-const CONFIG_STORAGE_KEY = 'apex_link_steering_cfg_v1';
+const CONFIG_STORAGE_KEY = 'apex_link_steering_cfg_v2';
+
+const SENSITIVITY_PRESETS: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  patch: Partial<SteeringConfig>;
+}> = [
+  {
+    id: 'smooth',
+    label: '柔和稳健',
+    desc: '±44° · τ20ms',
+    patch: {
+      maxAngleDeg: 44,
+      deadzoneDeg: 2.0,
+      smoothingTauMs: 20,
+      curveMode: 'center-sensitive',
+      curveStrength: 1.75,
+    },
+  },
+  {
+    id: 'agile',
+    label: '灵敏 (默认)',
+    desc: '±32° · τ8ms',
+    patch: {
+      maxAngleDeg: 32,
+      deadzoneDeg: 1.0,
+      smoothingTauMs: 8,
+      curveMode: 'center-sensitive',
+      curveStrength: 2.35,
+    },
+  },
+  {
+    id: 'pro',
+    label: '竞技极敏',
+    desc: '±22° · τ4ms',
+    patch: {
+      maxAngleDeg: 22,
+      deadzoneDeg: 0.5,
+      smoothingTauMs: 4,
+      curveMode: 'center-sensitive',
+      curveStrength: 2.85,
+    },
+  },
+];
 
 function loadSavedConfig(): SteeringConfig {
   try {
@@ -127,6 +171,7 @@ export const ControllerPage: React.FC = () => {
   const pipelineRef = useRef<SteeringPipeline>(new SteeringPipeline(config));
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
 
+  const steerRef = useRef(0);
   const throttleRef = useRef(0);
   const brakeRef = useRef(0);
   const gearModeRef = useRef<'D' | 'R'>('D');
@@ -161,10 +206,21 @@ export const ControllerPage: React.FC = () => {
     haptics.setEnabled(hapticsOn);
   }, [hapticsOn]);
 
-  // Monitor orientation & fullscreen status
+  // Monitor orientation & fullscreen status (auto-recalibrate zero when flipping portrait <-> landscape)
+  const prevPortraitRef = useRef(isPortrait);
   useEffect(() => {
     const onResize = () => {
-      setIsPortrait(window.innerHeight > window.innerWidth && window.innerWidth < 900);
+      const nextPortrait = window.innerHeight > window.innerWidth && window.innerWidth < 900;
+      if (nextPortrait !== prevPortraitRef.current) {
+        prevPortraitRef.current = nextPortrait;
+        if (sensorRef.current && sensorRef.current.getActiveSource() !== 'touch-sim') {
+          window.setTimeout(() => {
+            sensorRef.current?.calibrateCenter();
+            pipelineRef.current.resetFilter();
+          }, 260);
+        }
+      }
+      setIsPortrait(nextPortrait);
     };
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -462,8 +518,9 @@ export const ControllerPage: React.FC = () => {
 
       const rawDeg = sensor.getRawAngleDeg();
       const sample = pipelineRef.current.process(rawDeg, nowMs);
+      steerRef.current = sample.steer;
 
-      const intervalMs = configRef.current.sendRateHz === 30 ? 33.3 : 16.4;
+      const intervalMs = configRef.current.sendRateHz === 30 ? 32.5 : 15.8;
       if (nowMs - lastSendMs >= intervalMs) {
         lastSendMs = nowMs;
         const pkt: ControlPacket = {
@@ -501,13 +558,24 @@ export const ControllerPage: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [activated, activeRoom, startInSim]);
 
-  // Multi-touch ergonomic pedal pointer helpers (analog vertical slide OR instant 1.0 digital)
+  // Immediate pedal edge packet flush (eliminates up to 16~33ms waiting for next rAF tick)
+  const flushControlNow = () => {
+    const sent = linkRef.current?.sendControl({
+      steer: steerRef.current,
+      throttle: throttleRef.current,
+      brake: brakeRef.current,
+      t: Date.now(),
+    });
+    if (sent) setUiLastBytes(sent.bytes);
+  };
+
+  // Multi-touch ergonomic pedal pointer helpers (snappy analog vertical slide OR instant 1.0 digital)
   const computePedalValue = (el: HTMLElement, clientY: number): number => {
     if (!configRef.current.analogPedals) return 1.0;
     const rect = el.getBoundingClientRect();
-    // Bottom edge = 0.22 light feather, upper 38% = full 1.0 for effortless arcade tapping!
+    // Bottom edge = 0.35 brisk feather, upper 50% = full 1.0 for effortless crisp thumb tapping!
     const fromBottom = 1 - (clientY - rect.top) / Math.max(1, rect.height);
-    const scaled = clamp((fromBottom - 0.04) / 0.58, 0.22, 1.0);
+    const scaled = clamp((fromBottom - 0.02) / 0.48, 0.35, 1.0);
     return Math.round(scaled * 100) / 100;
   };
 
@@ -520,6 +588,7 @@ export const ControllerPage: React.FC = () => {
     const val = computePedalValue(e.currentTarget, e.clientY);
     brakeRef.current = val;
     setUiBrake(val);
+    flushControlNow();
     haptics.tap();
   };
 
@@ -536,6 +605,7 @@ export const ControllerPage: React.FC = () => {
     brakePointerRef.current = null;
     brakeRef.current = 0;
     setUiBrake(0);
+    flushControlNow();
   };
 
   const onThrottleDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -547,6 +617,7 @@ export const ControllerPage: React.FC = () => {
     const val = computePedalValue(e.currentTarget, e.clientY);
     throttleRef.current = val;
     setUiThrottle(val);
+    flushControlNow();
     haptics.tap();
   };
 
@@ -563,9 +634,10 @@ export const ControllerPage: React.FC = () => {
     throttlePointerRef.current = null;
     throttleRef.current = 0;
     setUiThrottle(0);
+    flushControlNow();
   };
 
-  // Virtual wheel drag handlers (for touch-sim mode)
+  // Virtual wheel drag handlers (for touch-sim mode — brisk 70px full lock)
   const onWheelDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (sensorSource !== 'touch-sim') return;
     e.preventDefault();
@@ -584,7 +656,7 @@ export const ControllerPage: React.FC = () => {
     e.preventDefault();
     const dx = e.clientX - d.startX;
     const maxA = configRef.current.maxAngleDeg;
-    const deg = clamp(d.baseDeg + (dx / 105) * maxA, -maxA * 1.15, maxA * 1.15);
+    const deg = clamp(d.baseDeg + (dx / 70) * maxA, -maxA * 1.15, maxA * 1.15);
     sensorRef.current?.setTouchAngleDeg(deg);
   };
 
@@ -839,8 +911,13 @@ export const ControllerPage: React.FC = () => {
           </span>
         </div>
 
-        {/* Lap mini readout */}
+        {/* Lap & Live AI Rank mini readout */}
         <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono text-slate-300">
+          {telemetry.totalCars && telemetry.totalCars > 1 && telemetry.pos && (
+            <span className="rounded-md bg-orange-500/20 border border-orange-400/40 px-1.5 py-0.5 text-[10px] font-black text-orange-300">
+              P{telemetry.pos}/{telemetry.totalCars}
+            </span>
+          )}
           <span>
             L{telemetry.lap ?? 1}/{telemetry.totalLaps ?? 3}
           </span>
@@ -1304,6 +1381,33 @@ export const ControllerPage: React.FC = () => {
               </button>
             </div>
 
+            {/* Quick 1-tap sensitivity presets */}
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1.5">一键灵敏度预设（中心灵敏·大角度渐钝）</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {SENSITIVITY_PRESETS.map((preset) => {
+                  const active =
+                    config.maxAngleDeg === preset.patch.maxAngleDeg &&
+                    config.smoothingTauMs === preset.patch.smoothingTauMs;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setConfig((c) => ({ ...c, ...preset.patch }))}
+                      className={`rounded-xl py-2 px-1.5 text-center border cursor-pointer transition ${
+                        active
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-slate-900 border-white/8 text-slate-300 hover:border-white/20'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold">{preset.label}</div>
+                      <div className="text-[9px] font-mono text-slate-400 mt-0.5">{preset.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Live steering curve chart */}
             <div>
               <div className="flex justify-between text-[11px] text-slate-300 mb-1.5">
@@ -1357,7 +1461,7 @@ export const ControllerPage: React.FC = () => {
                   <input
                     type="range"
                     min={1.0}
-                    max={2.8}
+                    max={3.2}
                     step={0.05}
                     value={config.curveStrength}
                     onChange={(e) =>
@@ -1370,13 +1474,13 @@ export const ControllerPage: React.FC = () => {
 
               <label className="block">
                 <div className="flex justify-between mb-1">
-                  <span className="text-slate-300">满舵旋转角度</span>
+                  <span className="text-slate-300">满舵旋转角度（越小越灵敏）</span>
                   <span className="font-mono text-white">±{config.maxAngleDeg}°</span>
                 </div>
                 <input
                   type="range"
-                  min={35}
-                  max={90}
+                  min={18}
+                  max={75}
                   step={1}
                   value={config.maxAngleDeg}
                   onChange={(e) =>
@@ -1394,7 +1498,7 @@ export const ControllerPage: React.FC = () => {
                 <input
                   type="range"
                   min={0}
-                  max={10}
+                  max={8}
                   step={0.5}
                   value={config.deadzoneDeg}
                   onChange={(e) =>
@@ -1406,14 +1510,14 @@ export const ControllerPage: React.FC = () => {
 
               <label className="block">
                 <div className="flex justify-between mb-1">
-                  <span className="text-slate-300">EMA 指数滑动滤波 (τ)</span>
+                  <span className="text-slate-300">EMA 平滑滤波 τ（越小越跟手）</span>
                   <span className="font-mono text-white">{config.smoothingTauMs} ms</span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={120}
-                  step={4}
+                  max={100}
+                  step={2}
                   value={config.smoothingTauMs}
                   onChange={(e) =>
                     setConfig((c) => ({ ...c, smoothingTauMs: Number(e.target.value) }))

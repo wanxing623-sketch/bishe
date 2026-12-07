@@ -6,11 +6,15 @@ import {
   ArrowRight,
   Camera,
   Flag,
+  Flame,
+  Map as MapIcon,
   QrCode,
   RotateCcw,
   Trophy,
   Volume2,
   VolumeX,
+  Wind,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -24,10 +28,12 @@ import {
 } from '@shared/protocol';
 import { PairingModal } from '../components/PairingModal';
 import { TelemetryInspector } from '../components/TelemetryInspector';
-import { TrackMinimap } from '../components/TrackMinimap';
+import { TrackMinimap, type MinimapRivalDot } from '../components/TrackMinimap';
+import { TrackSelector } from '../components/TrackSelector';
+import { AiRaceManager, type RaceStandingEntry } from '../game/aiRacers';
 import { RaceAudioEngine } from '../game/audioEngine';
 import { RaceScene, type CameraMode } from '../game/raceScene';
-import { buildCoastalTrack } from '../game/track';
+import { buildTrack, type TrackDefinition, type TrackId } from '../game/track';
 import { VehiclePhysics, type RacePhase } from '../game/vehiclePhysics';
 import { LinkClient, type LinkMetrics } from '../net/linkClient';
 import { isStaticP2pMode } from '../net/runtimeMode';
@@ -42,6 +48,8 @@ interface HudSnapshot {
   steer: number;
   throttle: number;
   brake: number;
+  slipRatio: number;
+  slipstream: number;
   lap: number;
   totalLaps: number;
   currentLapMs: number;
@@ -63,6 +71,10 @@ interface HudSnapshot {
     distanceM: number;
   };
   inputSource: 'mobile' | 'keyboard' | 'idle';
+  rivals: MinimapRivalDot[];
+  standings: RaceStandingEntry[];
+  playerPos: number;
+  totalCars: number;
 }
 
 const WATCHDOG_STALE_MS = 480;
@@ -91,10 +103,18 @@ function cameraLabel(mode: CameraMode): string {
 }
 
 export const HostDisplayPage: React.FC = () => {
-  const track = useMemo(() => buildCoastalTrack(480), []);
+  const [selectedTrackId, setSelectedTrackId] = useState<TrackId>('coastal');
+  const track = useMemo<TrackDefinition>(() => buildTrack(selectedTrackId, 480), [selectedTrackId]);
+  const [aiCount, setAiCount] = useState<number>(track.defaultAiCount);
+
+  const trackRef = useRef<TrackDefinition>(track);
+  const aiCountRef = useRef<number>(aiCount);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<RaceScene | null>(null);
-  const physicsRef = useRef<VehiclePhysics>(new VehiclePhysics(track, 3));
+  const aiRef = useRef<AiRaceManager>(new AiRaceManager(track, track.defaultAiCount, 3));
+  const physicsRef = useRef<VehiclePhysics>(
+    new VehiclePhysics(track, 3, aiRef.current.getPlayerGridOffset())
+  );
   const audioRef = useRef<RaceAudioEngine>(new RaceAudioEngine());
   const linkRef = useRef<LinkClient | null>(null);
 
@@ -122,6 +142,7 @@ export const HostDisplayPage: React.FC = () => {
   const [steeringConfig, setSteeringConfig] = useState<SteeringConfig>(DEFAULT_STEERING_CONFIG);
   const [lastTelemetry, setLastTelemetry] = useState<TelemetryPacket | null>(null);
   const [showPairing, setShowPairing] = useState(true);
+  const [showTrackModal, setShowTrackModal] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>('cockpit');
   const [muted, setMuted] = useState(false);
@@ -150,6 +171,8 @@ export const HostDisplayPage: React.FC = () => {
       steer: 0,
       throttle: 0,
       brake: 0,
+      slipRatio: 0,
+      slipstream: 0,
       lap: s.lap,
       totalLaps: s.totalLaps,
       currentLapMs: 0,
@@ -167,22 +190,77 @@ export const HostDisplayPage: React.FC = () => {
       carHeading: s.heading,
       upcomingTurn: s.projection.upcomingTurn,
       inputSource: 'idle',
+      rivals: [],
+      standings: [],
+      playerPos: 1,
+      totalCars: 1,
     };
   });
 
+  const handleSelectTrack = useCallback(
+    (nextId: TrackId) => {
+      const nextTrack = buildTrack(nextId, 480);
+      const nextAi = nextTrack.defaultAiCount;
+      trackRef.current = nextTrack;
+      aiCountRef.current = nextAi;
+      setSelectedTrackId(nextId);
+      setAiCount(nextAi);
+
+      aiRef.current.setTrack(nextTrack, nextAi, nextTrack.recommendedLaps);
+      physicsRef.current.setTrack(
+        nextTrack,
+        nextTrack.recommendedLaps,
+        aiRef.current.getPlayerGridOffset()
+      );
+      sceneRef.current?.loadTrack(nextTrack);
+      kbGearModeRef.current = 'D';
+      mobileInputRef.current.gearMode = 'D';
+
+      const modeText = nextAi > 0 ? `${nextAi} 辆 AI 同场竞速` : '单人计时模式';
+      showToast(`已切换赛道：${nextTrack.name} · ${modeText}`, 'sky');
+    },
+    [showToast]
+  );
+
+  const handleChangeAiCount = useCallback(
+    (count: number) => {
+      aiCountRef.current = count;
+      setAiCount(count);
+      const curTrack = trackRef.current;
+      const wasRacing = physicsRef.current.state.phase === 'racing';
+      aiRef.current.reset(count, curTrack.recommendedLaps);
+      const grid = aiRef.current.getPlayerGridOffset();
+      if (wasRacing) {
+        physicsRef.current.startCountdown(grid);
+      } else {
+        physicsRef.current.state = physicsRef.current.createInitialState(
+          curTrack.recommendedLaps,
+          'waiting',
+          grid
+        );
+      }
+      showToast(count > 0 ? `已开启 ${count} 辆 AI 对手同场竞赛` : '已切换为单人计时模式', 'sky');
+    },
+    [showToast]
+  );
+
   const handleStartRace = useCallback(() => {
     audioRef.current.unlock();
-    physicsRef.current.startCountdown();
+    aiRef.current.reset(aiCountRef.current, trackRef.current.recommendedLaps);
+    physicsRef.current.startCountdown(aiRef.current.getPlayerGridOffset());
     setShowPairing(false);
+    setShowTrackModal(false);
   }, []);
 
   const handleStartKeyboard = useCallback(() => {
     audioRef.current.unlock();
     if (physicsRef.current.state.phase === 'waiting' || physicsRef.current.state.phase === 'finished') {
-      physicsRef.current.startFreeDrive();
+      aiRef.current.reset(aiCountRef.current, trackRef.current.recommendedLaps);
+      physicsRef.current.startFreeDrive(aiRef.current.getPlayerGridOffset());
     }
     setShowPairing(false);
-    showToast('已进入键盘试驾模式：W/S/A/D 或方向键控制，C 切换视角', 'sky');
+    setShowTrackModal(false);
+    showToast('已进入键盘试驾模式：W/S/A/D 驾驶，C 切换视角，T 切换地图', 'sky');
   }, [showToast]);
 
   const handleResetCar = useCallback(() => {
@@ -269,8 +347,10 @@ export const HostDisplayPage: React.FC = () => {
             showToast(`手机端切换：${cameraLabel(next)}`, 'sky');
           } else if (pkt.action === 'start') {
             audioRef.current.unlock();
-            physicsRef.current.startCountdown();
+            aiRef.current.reset(aiCountRef.current, trackRef.current.recommendedLaps);
+            physicsRef.current.startCountdown(aiRef.current.getPlayerGridOffset());
             setShowPairing(false);
+            setShowTrackModal(false);
           }
         },
       },
@@ -310,10 +390,13 @@ export const HostDisplayPage: React.FC = () => {
         setShowInspector((v) => !v);
       } else if (code === 'KeyP' || code === 'KeyQ') {
         setShowPairing((v) => !v);
+      } else if (code === 'KeyT') {
+        setShowTrackModal((v) => !v);
       } else if (code === 'KeyM') {
         handleToggleMute();
       } else if (code === 'Escape') {
         setShowPairing(false);
+        setShowTrackModal(false);
         setShowInspector(false);
       } else if (code === 'ShiftLeft' || code === 'ShiftRight') {
         kbGearModeRef.current = kbGearModeRef.current === 'D' ? 'R' : 'D';
@@ -344,14 +427,14 @@ export const HostDisplayPage: React.FC = () => {
     };
   }, [handleCycleCamera, handleResetCar, handleStartRace, handleToggleMute, showToast]);
 
-  // Mount Three.js 3D scene & run 60Hz physics + render loop
+  // Mount Three.js 3D scene ONCE & run 60Hz physics + AI race + render loop
   useEffect(() => {
     const container = canvasHostRef.current;
     if (!container) return;
 
     let scene: RaceScene | null = null;
     try {
-      scene = new RaceScene(container, track);
+      scene = new RaceScene(container, trackRef.current);
       sceneRef.current = scene;
     } catch (err) {
       setWebglError(err instanceof Error ? err.message : '浏览器不支持 WebGL 渲染');
@@ -361,6 +444,7 @@ export const HostDisplayPage: React.FC = () => {
     let lastFrameMs = performance.now();
     let lastHudEmitMs = 0;
     let lastTelemetryEmitMs = 0;
+    let lastSlipstream = 0;
     let prevPhase: RacePhase = physicsRef.current.state.phase;
 
     const tick = (nowMs: number) => {
@@ -368,7 +452,7 @@ export const HostDisplayPage: React.FC = () => {
       const dt = clamp((nowMs - lastFrameMs) / 1000, 0.001, 0.05);
       lastFrameMs = nowMs;
 
-      // Read keyboard input
+      // Read keyboard input (snappier turn-in rate)
       const keys = keysRef.current;
       const kbThrottle = keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0;
       const kbBrake = keys.has('KeyS') || keys.has('ArrowDown') || keys.has('Space') ? 1 : 0;
@@ -377,7 +461,7 @@ export const HostDisplayPage: React.FC = () => {
       const kbSteerTarget = kbRight - kbLeft;
       const kbActive = kbThrottle > 0 || kbBrake > 0 || kbLeft > 0 || kbRight > 0;
 
-      const rate = kbSteerTarget !== 0 ? 7.5 : 10.5;
+      const rate = kbSteerTarget !== 0 ? 11.5 : 15.0;
       kbSteerRef.current += (kbSteerTarget - kbSteerRef.current) * (1 - Math.exp(-dt * rate));
       if (Math.abs(kbSteerRef.current) < 0.005 && kbSteerTarget === 0) kbSteerRef.current = 0;
 
@@ -409,8 +493,38 @@ export const HostDisplayPage: React.FC = () => {
       }
 
       const physics = physicsRef.current;
-      const events = physics.step({ steer, throttle, brake, gearMode }, dt);
+      const events = physics.step(
+        { steer, throttle, brake, gearMode, slipstream: lastSlipstream },
+        dt
+      );
       const st = physics.state;
+
+      // Step AI opponent race cars & resolve car-to-car door bumps + slipstream drafting!
+      const aiMgr = aiRef.current;
+      const aiRes = aiMgr.step(dt, st.phase, st, st.totalDist);
+      lastSlipstream = aiRes.slipstream;
+      if (aiRes.pushX !== 0 || aiRes.pushZ !== 0 || aiRes.impulseX !== 0 || aiRes.impulseZ !== 0) {
+        physics.applyExternalBump(
+          aiRes.pushX,
+          aiRes.pushZ,
+          aiRes.impulseX,
+          aiRes.impulseZ,
+          aiRes.intensity,
+          aiRes.collided
+        );
+      }
+      if (aiRes.collided) {
+        events.push({
+          event: 'collision',
+          intensity: Math.round(aiRes.intensity * 100) / 100,
+        });
+      }
+
+      // Compute live race standings when AI opponents are present
+      const standings = aiMgr.count > 0 ? aiMgr.computeStandings(st, st.totalDist) : [];
+      const playerStanding = standings.find((e) => e.isPlayer);
+      const playerPos = playerStanding?.position ?? 1;
+      const totalCars = aiMgr.count + 1;
 
       // Trigger GO! flash when leaving countdown
       if (prevPhase === 'countdown' && st.phase === 'racing') {
@@ -445,6 +559,9 @@ export const HostDisplayPage: React.FC = () => {
           bestMs: st.bestLapMs,
           offtrack: st.surface === 'runoff',
           phase: st.phase,
+          pos: totalCars > 1 ? playerPos : undefined,
+          totalCars: totalCars > 1 ? totalCars : undefined,
+          trackName: trackRef.current.name,
         };
         if (ev) {
           pkt.event = ev;
@@ -463,7 +580,12 @@ export const HostDisplayPage: React.FC = () => {
           setCollisionFlash(clamp(ev.intensity, 0.3, 1));
           window.setTimeout(() => setCollisionFlash(0), 210);
         } else if (ev.event === 'lap' && st.lastLapMs !== null) {
-          showToast(`第 ${st.lap - 1} 圈完成 · ${formatLapTime(st.lastLapMs)}`, 'emerald');
+          showToast(
+            `第 ${st.lap - 1} 圈完成 · ${formatLapTime(st.lastLapMs)}${
+              totalCars > 1 ? ` · 当前 P${playerPos}/${totalCars}` : ''
+            }`,
+            'emerald'
+          );
         }
       }
 
@@ -475,8 +597,8 @@ export const HostDisplayPage: React.FC = () => {
         setLastTelemetry(pkt);
       }
 
-      // Render 3D scene
-      scene?.render(st, brake, nowMs);
+      // Render 3D scene (with AI cars, drift smoke, exhaust boost flames)
+      scene?.render(st, brake, nowMs, aiMgr.cars, throttle);
 
       // Update React HUD snapshot (~20Hz)
       if (nowMs - lastHudEmitMs >= 48) {
@@ -490,6 +612,8 @@ export const HostDisplayPage: React.FC = () => {
           steer: st.steerVisual,
           throttle,
           brake,
+          slipRatio: st.slipRatio,
+          slipstream: st.slipstream,
           lap: st.lap,
           totalLaps: st.totalLaps,
           currentLapMs: st.currentLapMs,
@@ -507,6 +631,15 @@ export const HostDisplayPage: React.FC = () => {
           carHeading: st.heading,
           upcomingTurn: st.projection.upcomingTurn,
           inputSource,
+          rivals: aiMgr.cars.map((c) => ({
+            id: c.profile.id,
+            x: c.x,
+            z: c.z,
+            color: c.profile.bodyColor,
+          })),
+          standings,
+          playerPos,
+          totalCars,
         });
       }
     };
@@ -520,7 +653,7 @@ export const HostDisplayPage: React.FC = () => {
       sceneRef.current = null;
       audioEngine.dispose();
     };
-  }, [track, showToast]);
+  }, [showToast]);
 
   const rpmRatio = clamp((hud.rpm - 900) / (hud.maxRpm - 900), 0, 1);
   const rpmSegments = 18;
@@ -546,6 +679,21 @@ export const HostDisplayPage: React.FC = () => {
         </div>
       )}
 
+      {/* High-speed peripheral optic-flow glow (> 150 km/h or slipstream drafting!) */}
+      <div
+        className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-200"
+        style={{
+          opacity:
+            hud.phase === 'racing'
+              ? clamp((hud.speedKmh - 145) / 100, 0, 0.55) + hud.slipstream * 0.25
+              : 0,
+          background:
+            hud.slipstream > 0.25
+              ? 'radial-gradient(ellipse at center, transparent 54%, rgba(56, 189, 248, 0.28) 100%)'
+              : 'radial-gradient(ellipse at center, transparent 58%, rgba(15, 23, 42, 0.42) 100%)',
+        }}
+      />
+
       {/* Collision red vignette feedback */}
       <div
         className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-150"
@@ -557,20 +705,64 @@ export const HostDisplayPage: React.FC = () => {
 
       {/* Top HUD Layer */}
       <header className="pointer-events-none fixed top-0 inset-x-0 z-20 flex items-start justify-between p-4 gap-3">
-        {/* Top-Left: Track Minimap */}
-        <div className="pointer-events-auto hidden sm:block">
+        {/* Top-Left: Track Minimap + Compact Live AI Standings */}
+        <div className="pointer-events-auto hidden sm:flex flex-col gap-2">
           <TrackMinimap
             track={track}
             carX={hud.carX}
             carZ={hud.carZ}
             carHeading={hud.carHeading}
+            rivals={hud.rivals}
             size={140}
           />
+          {hud.totalCars > 1 && hud.standings.length > 0 && (
+            <div className="w-[158px] rounded-2xl bg-slate-950/66 backdrop-blur-md border border-white/12 p-2 shadow-xl space-y-1 text-[10px]">
+              <div className="flex items-center justify-between px-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                <span>实时排名</span>
+                <span className="font-mono">{hud.totalCars} 车</span>
+              </div>
+              {hud.standings.map((row) => (
+                <div
+                  key={row.id}
+                  className={`flex items-center justify-between rounded-lg px-1.5 py-0.5 font-mono ${
+                    row.isPlayer
+                      ? 'bg-orange-500/25 border border-orange-400/45 text-white font-black'
+                      : 'text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-3 text-slate-400">{row.position}</span>
+                    <span
+                      className="h-2 w-2 rounded-full shrink-0"
+                      style={{ backgroundColor: row.color }}
+                    />
+                    <span className="truncate font-sans text-[10px]">
+                      {row.isPlayer ? '你' : row.name}
+                    </span>
+                  </div>
+                  <span className="text-[9px] text-slate-400 shrink-0 ml-1">
+                    {row.position === 1 ? '领跑' : `+${row.gapSec.toFixed(1)}s`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Top-Center: Lap Counter & Timing Pill */}
+        {/* Top-Center: Position, Lap Counter & Timing Pill */}
         <div className="flex flex-col items-center gap-2 mx-auto sm:mx-0">
           <div className="flex items-center divide-x divide-white/12 rounded-2xl bg-slate-950/68 backdrop-blur-md border border-white/14 shadow-xl px-1 py-1.5">
+            {hud.totalCars > 1 && (
+              <div className="px-3.5 text-center">
+                <div className="text-[9px] uppercase tracking-widest text-orange-300 font-bold">
+                  POS 排名
+                </div>
+                <div className="text-base font-black font-mono text-orange-400 leading-tight">
+                  {hud.playerPos}
+                  <span className="text-xs text-slate-400 font-semibold">/{hud.totalCars}</span>
+                </div>
+              </div>
+            )}
             <div className="px-3.5 text-center">
               <div className="text-[9px] uppercase tracking-widest text-slate-400 font-bold">
                 LAP 圈数
@@ -659,6 +851,19 @@ export const HostDisplayPage: React.FC = () => {
             ) : (
               <span className="hidden md:inline">扫码配对</span>
             )}
+          </button>
+
+          <button
+            onClick={() => setShowTrackModal(true)}
+            className={`flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold backdrop-blur-md border shadow-lg transition cursor-pointer ${
+              showTrackModal
+                ? 'bg-orange-500/90 border-orange-300/60 text-slate-950'
+                : 'bg-slate-950/68 hover:bg-slate-900/90 border-white/14 text-slate-100'
+            }`}
+            title="切换赛道地图与 AI 对手 (T)"
+          >
+            <MapIcon className="h-3.5 w-3.5 text-orange-400" />
+            <span className="hidden md:inline">{track.name}</span>
           </button>
 
           <button
@@ -770,6 +975,18 @@ export const HostDisplayPage: React.FC = () => {
                       : '未输入'}
               </strong>
             </span>
+            {hud.slipstream > 0.25 && hud.phase === 'racing' && (
+              <span className="inline-flex items-center gap-1 rounded bg-sky-500/25 border border-sky-400/50 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-200 animate-pulse">
+                <Wind className="h-3 w-3" />
+                尾流加速
+              </span>
+            )}
+            {hud.slipRatio > 0.34 && hud.speedKmh > 45 && hud.surface === 'asphalt' && (
+              <span className="inline-flex items-center gap-1 rounded bg-orange-500/25 border border-orange-400/50 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-200">
+                <Flame className="h-3 w-3" />
+                DRIFT
+              </span>
+            )}
             {hud.surface !== 'asphalt' && (
               <span className="rounded bg-amber-500/25 border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
                 {hud.surface === 'curb' ? '路肩震动' : '驶离赛道'}
@@ -778,6 +995,8 @@ export const HostDisplayPage: React.FC = () => {
           </div>
           <div className="hidden lg:flex items-center gap-2 rounded-xl bg-slate-950/52 backdrop-blur-md border border-white/10 px-3 py-1.5 text-[11px] text-slate-300/90">
             <span className="font-mono text-white/90">WASD</span> 驾驶
+            <span className="text-white/25">·</span>
+            <span className="font-mono text-white/90">T</span> 换图
             <span className="text-white/25">·</span>
             <span className="font-mono text-white/90">C</span> {cameraLabel(cameraMode)}
             <span className="text-white/25">·</span>
@@ -872,12 +1091,16 @@ export const HostDisplayPage: React.FC = () => {
               <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/18 border border-amber-400/40 text-amber-400">
                 <Trophy className="h-7 w-7" />
               </div>
-              <h2 className="text-2xl font-black tracking-tight text-white">完赛 · CHECKERED FLAG</h2>
+              <h2 className="text-2xl font-black tracking-tight text-white">
+                {hud.totalCars > 1
+                  ? `第 ${hud.playerPos} 名完赛 · P${hud.playerPos}/${hud.totalCars}`
+                  : '完赛 · CHECKERED FLAG'}
+              </h2>
               <p className="text-xs text-slate-400 mt-1">
-                {track.name} · {hud.totalLaps} 圈计时赛
+                {track.name} · {hud.totalLaps} 圈{hud.totalCars > 1 ? 'AI 竞速赛' : '计时赛'}
               </p>
 
-              <div className="mt-5 grid grid-cols-2 gap-3 text-left">
+              <div className="mt-4 grid grid-cols-2 gap-3 text-left">
                 <div className="rounded-2xl bg-slate-900/90 border border-white/8 p-3.5">
                   <div className="text-[10px] text-slate-400 uppercase font-bold">总用时</div>
                   <div className="text-lg font-black font-mono text-white mt-0.5">
@@ -892,6 +1115,40 @@ export const HostDisplayPage: React.FC = () => {
                 </div>
               </div>
 
+              {hud.totalCars > 1 && hud.standings.length > 0 && (
+                <div className="mt-3 rounded-2xl bg-slate-900/80 border border-white/8 p-3 space-y-1 text-xs">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold text-left mb-1">
+                    最终名次榜
+                  </div>
+                  {hud.standings.map((row) => (
+                    <div
+                      key={row.id}
+                      className={`flex items-center justify-between rounded-lg px-2 py-1 font-mono ${
+                        row.isPlayer
+                          ? 'bg-orange-500/22 border border-orange-400/45 text-white font-black'
+                          : 'text-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="w-4 text-left text-amber-300 font-bold">#{row.position}</span>
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: row.color }}
+                        />
+                        <span className="font-sans text-xs">{row.name}</span>
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        {row.position === 1
+                          ? row.finishTimeMs
+                            ? formatLapTime(row.finishTimeMs)
+                            : '冠军'
+                          : `+${row.gapSec.toFixed(2)}s`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="mt-3 rounded-2xl bg-slate-900/70 border border-white/8 p-3 space-y-1.5 text-xs font-mono">
                 {hud.lapTimes.map((lt, idx) => (
                   <div key={idx} className="flex items-center justify-between text-slate-300">
@@ -902,12 +1159,12 @@ export const HostDisplayPage: React.FC = () => {
                   </div>
                 ))}
                 <div className="flex items-center justify-between text-slate-400 border-t border-white/8 pt-1.5">
-                  <span>护栏碰撞次数</span>
+                  <span>碰撞次数</span>
                   <span>{hud.collisionCount}</span>
                 </div>
               </div>
 
-              <div className="mt-5 flex gap-2.5">
+              <div className="mt-5 flex gap-2">
                 <button
                   onClick={handleStartRace}
                   className="flex-1 inline-flex items-center justify-center gap-2 rounded-2xl bg-orange-500 hover:bg-orange-400 px-4 py-3 text-sm font-extrabold text-slate-950 transition cursor-pointer"
@@ -916,11 +1173,71 @@ export const HostDisplayPage: React.FC = () => {
                   <span>再来一局</span>
                 </button>
                 <button
+                  onClick={() => setShowTrackModal(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-white/10 hover:bg-white/16 border border-white/12 px-3.5 py-3 text-xs font-semibold text-white transition cursor-pointer"
+                >
+                  <MapIcon className="h-4 w-4 text-orange-400" />
+                  <span>换地图</span>
+                </button>
+                <button
                   onClick={() => setShowPairing(true)}
-                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-white/10 hover:bg-white/16 border border-white/12 px-4 py-3 text-xs font-semibold text-white transition cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-white/10 hover:bg-white/16 border border-white/12 px-3.5 py-3 text-xs font-semibold text-white transition cursor-pointer"
                 >
                   <QrCode className="h-4 w-4" />
-                  <span>扫码换人</span>
+                  <span>配对</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Track & AI Opponent Selector Modal (press T or click map button) */}
+      {showTrackModal && !showPairing && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/62 backdrop-blur-sm">
+          <div className="w-full max-w-2xl rounded-3xl bg-[#0e141e]/96 border border-white/14 shadow-2xl overflow-hidden text-slate-100">
+            <div className="h-1 bg-gradient-to-r from-sky-400 via-orange-400 to-fuchsia-400" />
+            <div className="flex items-center justify-between px-5 py-4 border-b border-white/8">
+              <div className="flex items-center gap-2.5">
+                <MapIcon className="h-5 w-5 text-orange-400" />
+                <div>
+                  <h2 className="text-base font-black text-white">切换赛道与 AI 竞速模式</h2>
+                  <p className="text-[11px] text-slate-400">
+                    手机配对连接不会中断，切换后可直接发车
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowTrackModal(false)}
+                className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                aria-label="关闭地图选择"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <TrackSelector
+                selectedTrackId={selectedTrackId}
+                aiCount={aiCount}
+                onSelectTrack={handleSelectTrack}
+                onChangeAiCount={handleChangeAiCount}
+              />
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/8">
+                <button
+                  onClick={() => setShowTrackModal(false)}
+                  className="rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 px-4 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer"
+                >
+                  返回画面
+                </button>
+                <button
+                  onClick={handleStartRace}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:brightness-110 px-5 py-2.5 text-xs font-black text-slate-950 shadow-lg shadow-orange-500/25 cursor-pointer"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  <span>
+                    在「{track.name}」开始
+                    {aiCount > 0 ? ` ${aiCount + 1} 车竞速` : '单人计时'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -947,11 +1264,15 @@ export const HostDisplayPage: React.FC = () => {
           liveSteer={hud.steer}
           liveThrottle={hud.throttle}
           liveBrake={hud.brake}
+          selectedTrackId={selectedTrackId}
+          aiCount={aiCount}
           canClose={hud.phase !== 'waiting'}
           onClose={() => setShowPairing(false)}
           onStartRace={handleStartRace}
           onStartKeyboard={handleStartKeyboard}
           onRegenerateRoom={handleRegenerateRoom}
+          onSelectTrack={handleSelectTrack}
+          onChangeAiCount={handleChangeAiCount}
         />
       )}
     </div>

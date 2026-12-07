@@ -54,25 +54,29 @@ export interface TelemetryPacket {
   bestMs?: number | null;
   offtrack?: boolean;
   phase?: 'waiting' | 'countdown' | 'racing' | 'finished';
+  /** Live race standing when AI opponents are active (1-based) */
+  pos?: number;
+  totalCars?: number;
+  trackName?: string;
 }
 
 export interface SteeringConfig {
-  maxAngleDeg: number; // Physical rotation angle mapped to ±1.0 (35 ~ 90)
-  deadzoneDeg: number; // Center deadzone in degrees (0 ~ 12)
-  smoothingTauMs: number; // EMA time constant in ms (0 ~ 160; 0 = off)
+  maxAngleDeg: number; // Physical rotation angle mapped to ±1.0 (18 ~ 75)
+  deadzoneDeg: number; // Center deadzone in degrees (0 ~ 8)
+  smoothingTauMs: number; // EMA time constant in ms (0 ~ 120; 0 = off)
   curveMode: SteeringCurveMode;
-  curveStrength: number; // 1.0 (linear) ~ 2.8 (strong non-linearity)
+  curveStrength: number; // 1.0 (linear) ~ 3.2 (strong non-linearity)
   invertSteer: boolean;
   sendRateHz: 30 | 60;
   analogPedals: boolean;
 }
 
 export const DEFAULT_STEERING_CONFIG: SteeringConfig = {
-  maxAngleDeg: 52,
-  deadzoneDeg: 3,
-  smoothingTauMs: 28,
+  maxAngleDeg: 32,
+  deadzoneDeg: 1.0,
+  smoothingTauMs: 8,
   curveMode: 'center-sensitive',
-  curveStrength: 1.85,
+  curveStrength: 2.35,
   invertSteer: false,
   sendRateHz: 60,
   analogPedals: true,
